@@ -6,38 +6,52 @@ Conventions for rode0days:
 * Lava-generated corpus directories will be stored on the NAS in `/nas/rode0day/[rode0day-name]/[corpus-name]` (`/nas/rode0day/rode0day1809/libjpeg-corpus-XXX-YYY/`)
 
 
-Instructions for generating competition:
-1. Identify targets, build configs, run lava.sh
-2. Create directory ~/rode0day/[date] and touch info.yaml
-3. Run competition.sh with at least 100-200 bugs (-m 200)
-4. Examine generated corpus, if you're unhappy with it, rerun competition
-5. Update info.yaml with instructions to run the challenge
-5. Backup corpus directory onto NAS
+## Offline corpus generation
 
-For binary challenges:
-6. Build challenge and libraries
-7. Strip symbols from everything
-8. Test bugs
-9. Create directory ~/rode0day/[date]/[challenge-short-name]/ with lava-install, lava-install-internal, and src dirs
+1. Configure the target, run `lava` through taint/mining, and sanitize if needed.
+2. Generate an offline challenge. The default destination is
+   `~/rode0day/YYYY-MM-DD/TARGET`; use `--output-dir` to choose another new path:
 
+   ```sh
+   lava-competition -p TARGET --min-validated 50
+   ```
 
-For source challenges:
-6. Make a backup copy of the original src directory
-7. Run `~/lava/scripts/replace_macros.py *.c` to strip LAVALOGGING macros from all files in src and libs
-8. Create directory ~/rode0day/[date]/[challenge-short-name]/ with src+makefile, lava-install-internal, lava-install, and original src
+   All eligible candidates are considered by default. `--batch-size N` optionally
+   caps each validation round, and `--max-attempts` bounds refill/reinjection.
+   The default attack-point policy keeps at most one bug per normalized source
+   file and line. The default types are `ptr_add,rel_write,ret_buffer`; opt in
+   to chaff types with `--bugtypes`, for example
+   `--bugtypes ptr_add,chaff_stack_const,chaff_divzero`. `chaff_stack_unused`
+   requires `force_div_zero`, which competition rejects because it substitutes
+   debug traps for real payloads. `chaff_heap_const` is retained for historical
+   reasons, but is a WIP with an unreliable payload and may not crash.
+   `--bug-ids '[12,34]'` selects an explicit set.
+3. Review the generated directory:
+   - `manifest.json` records validated bug answers and replay evidence.
+   - `crashes/<bug-id>` contains only validated crashing inputs.
+   - `inputs/` preserves the original seed names and directory structure.
+   - `build.sh [public|private|all]` rebuilds the public non-logging or private
+     logging-enabled variant. The package-level scripts and build recipes are
+     also included in each archive.
+   - `<TARGET>-public.tar.gz` and `<TARGET>-private.tar.gz` contain only their
+     respective final build/source trees. The public archive excludes bug IDs
+     and answer inputs; the private archive includes `manifest.json` and
+     `answer-key.json`.
+4. To check a generated answer or a FuzzBench input against the internal
+   logging binary:
 
+   ```sh
+   lava-grade-competition public/challenge.json private/lava-install INPUT \
+     --manifest private/manifest.json
+   ```
 
-10. When all challenges have been collected, create ~/rode0day/[date]-public
-11. In the public directory, remove secret information (lava-install-internal, private src dirs)
-12. Tar public directory, scp to rode0day server
-13. Update DB on rode0day server to show competition details, select random string for tarball filepath
-14. Put the tarball in the static directory with the random name
+   Omit `--manifest` when grading an arbitrary fuzzer input by its LAVALOG ID.
+5. Archive or back up the completed corpus as appropriate.
 
-
-Now you must set up grading on the server:
-15. SCP the private rodeo directory to rodeo server
-16. Place all the lava-install-internal directories into /opt/web/challenges/[rode0 shortname]/[challenge name]
-17. Update DB with paths to all directories, challenge IDs and how each challenge is run
+The historical Rode0day web-server upload, database configuration, and
+submission/grading service steps are intentionally out of scope while no server
+is available. Source stripping, paired builds, seed replay, and final crash
+validation happen locally during generation.
 
 Instructions for data-release after a rode0day:
 1. Find original source

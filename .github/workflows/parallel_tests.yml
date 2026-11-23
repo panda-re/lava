@@ -69,7 +69,7 @@ jobs:
           lava-init --no-download
           python3 -m coverage run -m pytest python
         env:
-          PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION : 'python'
+          PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: 'python'
           LAVA_TEST_REPORTS: test_reports
           LLVM_CONFIG: llvm-config-14
           CXX: g++-10
