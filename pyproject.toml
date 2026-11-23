@@ -81,6 +81,9 @@ classifiers = [
     "Natural Language :: English"
 ]
 [project.scripts]
+lava-competition = "pyroclastic.competition:main"
+lava-test-crash = "pyroclastic.competition.test_crash:main"
+lava-strip-macros = "pyroclastic.competition.replace_macros:main"
 lava-compare = "pyroclastic.utils.compare_architectures:main"
 lava = "pyroclastic.lava:main"
 lava-dump = "pyroclastic.utils.database_types:main"
