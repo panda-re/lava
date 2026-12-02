@@ -38,7 +38,8 @@ RUN cd /tmp && \
 RUN cd /tmp && \
     apt-get -qq update -y || (sleep 10 && apt-get -qq update -y) && \
     UBUNTU_VERSION=$(echo "$BASE_IMAGE" | awk -F':' '{print $2}') && \
-    curl --retry 5 --retry-delay 10 -LJO https://github.com/panda-re/panda/releases/latest/download/pandare_${UBUNTU_VERSION}.deb && \
+    curl --retry 5 --retry-delay 10 -LJO https://github.com/messlabnyu/panda/releases/latest/download/pandare_${UBUNTU_VERSION}.deb && \
+    # curl --retry 5 --retry-delay 10 -LJO https://github.com/panda-re/panda/releases/latest/download/pandare_${UBUNTU_VERSION}.deb && \
     apt-get install -qq -y --fix-missing /tmp/pandare_${UBUNTU_VERSION}.deb && \
     rm -f /tmp/pandare_${UBUNTU_VERSION}.deb
 
@@ -75,11 +76,19 @@ RUN apt-get update && \
 ENV VIRTUAL_ENV=/opt/lava-venv
 ENV PATH="/opt/lava-venv/bin:${PATH}"
 
+# Install the PANDA Python wheel from the latest messlabnyu release.
+RUN release_json="$(curl -fsSL --retry 5 --retry-delay 10 \
+        https://api.github.com/repos/messlabnyu/panda/releases/latest)" && \
+    wheel_url="$(printf '%s\n' "$release_json" | jq -er \
+        '[.assets[] | select(.name | test("^pandare-.+-py3-none-any[.]whl$")) | .browser_download_url] | if length == 1 then .[0] else error("Expected exactly one pandare universal wheel") end')" && \
+    python3 -m pip install --no-cache-dir "$wheel_url"
+
 # Install the pyroclastic package and fail the build if it is incomplete.
 RUN python3 -m pip install --upgrade pip setuptools wheel && \
     python3 -m pip install --no-cache-dir . && \
     python3 -m pip show pyroclastic && \
     python3 -m pip check && \
+    python3 -c 'from importlib.metadata import version; actual = version("pandare"); assert actual == "1.8.86", f"Expected pandare 1.8.86, found {actual}"' && \
     command -v lava && \
     command -v lava-init && \
     python3 -c 'from importlib.resources import files; assert files("pyroclastic.data").joinpath("lava.sql").is_file()'

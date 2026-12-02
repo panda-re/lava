@@ -266,6 +266,8 @@ def parse_vars(project_name: str) -> dict:
     project_data["output_dir"] = os.path.join(host["output_dir"], project_data["name"])
     project_data["config_dir"] = str(Path(config_path).resolve().parent)
     project_data["debug"] = host.get("debug", False)
+    if type(project_data["debug"]) is not bool:
+        raise ValueError("debug must be a JSON boolean")
 
     # Replace format strings in project configs
     # the "install", if it needs an 'install_dir', gets set at run-time with configure step
@@ -273,6 +275,9 @@ def parse_vars(project_name: str) -> dict:
     project_data["install"] = project_data.get("install", "make install")
     project_data["llvm-dir"] = host.get("llvm", "/usr/lib/llvm-14")
     project_data["complete_rr"] = host.get("complete_rr", False)
+    if type(project_data["complete_rr"]) is not bool:
+        raise ValueError("complete_rr must be a JSON boolean")
+
     for mode in ("default", "inject", "panda", "llvm_cov"):
         project_data[mode] = append_build_flags(
             get_project_env(project_data["llvm-dir"], host["qemu"], mode), build_flags)
@@ -280,12 +285,21 @@ def parse_vars(project_name: str) -> dict:
             print(f"Project build flags ({mode}): " + " ".join(
                 f"{flag}={project_data[mode].get(flag, '')!r}" for flag in build_flags))
 
-    # Set default variables for find bug injection
-    project_data["max_liveness"] = project_data.get("max_liveness", 100000)
-    project_data["max_cardinality"] = project_data.get("max_cardinality", 100)
-    project_data["max_tcn"] = project_data.get("max_tcn", 100)
-    project_data["max_lval_size"] = project_data.get("max_lval_size", 100)
-    project_data["curtail"] = project_data.get("curtail", 0)
+    mining_defaults = {
+        "max_liveness": 100000,
+        "max_cardinality": 100,
+        "max_tcn": 100,
+        "max_lval_size": 100,
+        "curtail": 0,  # DUA limit, with 0 for unlimited.
+        "max_inputs": 0,  # Input file limit, with 0 for unlimited.
+    }
+    for key, default in mining_defaults.items():
+        value = project_data.get(key, default)
+        if type(value) is not int or value < 0:
+            raise ValueError(f"{key} must be a non-negative integer")
+        project_data[key] = value
+
+    # Requires a later version of PANDA, allows for longer recording times
     recording_timeout = project_data.get("recording_timeout", 180)
     if recording_timeout is not None and (
         isinstance(recording_timeout, bool)
@@ -303,9 +317,13 @@ def parse_vars(project_name: str) -> dict:
 
     # Force all chaff-bugs to DIV_ZERO for testing
     project_data["force_div_zero"] = project_data.get("force_div_zero", False)
+    if type(project_data["force_div_zero"]) is not bool:
+        raise ValueError("force_div_zero must be a JSON boolean")
 
     # Delete the PANDA Log/JSON upon finishing Database Insert
     project_data["delete_panda_log"] = project_data.get("delete_panda_log", False)
+    if type(project_data["delete_panda_log"]) is not bool:
+        raise ValueError("delete_panda_log must be a JSON boolean")
 
     # For now use 'lava1' to mean original LAVA
     project_data["lava_mode"] = host.get("lava_mode", "lava1")

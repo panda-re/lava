@@ -191,6 +191,7 @@ def run_taint_pipeline(project_data: dict, raw_command: Optional[str] = None, st
 
     pending = []
     if raw_command is None:
+        max_inputs = project_data.get("max_inputs", 0)
         input_root = project_config_dir / "inputs"
         if not input_root.is_dir():
             raise FileNotFoundError(input_root)
@@ -205,6 +206,8 @@ def run_taint_pipeline(project_data: dict, raw_command: Optional[str] = None, st
                 if existing is None:
                     db.session.add(FileTaint(**identity, complete=False))
                 pending.append((source.relative_to(input_root), source))
+                if 0 < max_inputs <= len(pending):
+                    break
             db.session.commit()
         if not pending:
             return
