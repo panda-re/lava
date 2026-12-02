@@ -23,12 +23,6 @@ staging directory when you want to inspect a corpus separately. The existing
 installed libraries, a second project, or our adapter into the tarball. Extra
 support files and input-fetching scripts live in `target_configs/`.
 
-The SQLite archive already present in `target_bins/` was previously checked
-against the official download. The other filenames distinguish the pinned
-snapshots from the newer CLI sources previously used by these configurations.
-All four existing project JSONs now use the pinned harnesses below. Their old
-CLI seed fixtures are preserved in each `inputs-cli-backup/` directory.
-
 ## Build through Magmalyze or collect coverage
 
 Use the existing JSONs and the `generation_dir` from `host.json`:
@@ -52,12 +46,6 @@ corpus in the adjacent `inputs/`. A regular `magmalyze -p <project>` rebuilds
 and starts exploration; `--no-build` reuses an existing build. Use `--output-dir`
 for generated inputs so the original corpus remains separate.
 
-`lava-coverage` performs a fresh coverage build in that same project's generation
-folder. Re-run `magmalyze --build-only` when you want an ordinary analysis build
-there again. The JSONs retain the library configuration and flags in both modes.
-This is native generation/coverage support; LAVA query/static/injection behavior
-for these new workloads remains unvalidated.
-
 **Why any extra driver?** A fuzz callback is not a C `main`. The fuzzer normally
 provides `main`, initialization and input delivery. For file-based LAVA/angr
 runs, something must read the file and call that callback. OpenSSL already has
@@ -74,7 +62,7 @@ are not historical container binaries: host compiler, optimization, sanitizers
 and dependencies can differ. The seed fetchers implement the inspected default
 packaging rules, not any particular experiment's evolved/custom corpus.
 
-## Common setup
+## Common setup to validate FuzzBench build
 
 Run these commands once in Bash on x86-64 Ubuntu, then choose a target section.
 Each section starts from a freshly unpacked upstream tree. Package dependencies
@@ -104,13 +92,29 @@ configured sources. To save a source download under the intended filename, use
 
 **Source:** pin `b0593c086dd303af31dc1e30233149978dd613c4`. FuzzBench's Dockerfile
 initially clones 3.0.7, but its later YAML-driven checkout selects this older
-revision. The harness is `fuzz/x509.c`; upstream `fuzz/test-corpus.c` calls the
-same `FuzzerInitialize`/`FuzzerTestOneInput` that its fuzz-engine adapter calls.
+revision. **The downloaded OpenSSL tarball already contains all three files:**
+
+- `fuzz/x509.c` defines the harness callbacks `FuzzerInitialize` and
+  `FuzzerTestOneInput`.
+- `fuzz/test-corpus.c` is OpenSSL's own file-reading `main`, which calls those
+  callbacks. It is not a file supplied by FuzzBench.
+- `fuzz/driver.c` is OpenSSL's fuzz-engine adapter; its `LLVMFuzzerInitialize` and
+  `LLVMFuzzerTestOneInput` wrappers call those same callbacks in `x509.c`.
+  With libFuzzer, the engine supplies `main`; the `main` in `driver.c` is AFL-only.
+
 No extra C source or dictionary is required to replay files.
 
 **Reviewer check:** [benchmark.yaml](https://github.com/google/fuzzbench/blob/3234e151d70f6093272a9b4155e68ee57faf986c/benchmarks/openssl_x509/benchmark.yaml)
-names this revision; [checkout_commit.py](https://github.com/google/fuzzbench/blob/3234e151d70f6093272a9b4155e68ee57faf986c/docker/benchmark-builder/checkout_commit.py)
-explains why it overrides the Dockerfile's initial tag. Upstream
+names this revision. The later, generic
+[benchmark-builder Dockerfile](https://github.com/google/fuzzbench/blob/3234e151d70f6093272a9b4155e68ee57faf986c/docker/benchmark-builder/Dockerfile#L58-L66)
+copies that YAML into the image, reads its `commit:` value into `CHECKOUT_COMMIT`,
+and passes it to
+[checkout_commit.py](https://github.com/google/fuzzbench/blob/3234e151d70f6093272a9b4155e68ee57faf986c/docker/benchmark-builder/checkout_commit.py).
+The script fetches the missing history if the clone is shallow, then runs
+`git checkout -f b0593c086dd303af31dc1e30233149978dd613c4` in the cloned OpenSSL
+repository. This happens **before `fuzzer_build` runs the project's `build.sh`**,
+so 3.0.7 is only the initial checkout, not the revision ultimately compiled.
+Upstream
 [fuzz/build.info](https://github.com/openssl/openssl/blob/b0593c086dd303af31dc1e30233149978dd613c4/fuzz/build.info)
 defines `x509-test` from `x509.c` and `test-corpus.c`. The downloaded archive
 is saved unchanged under the filename shown below.
@@ -122,12 +126,11 @@ curl -fL https://github.com/openssl/openssl/archive/b0593c086dd303af31dc1e302331
   -o openssl-fuzzbench-b0593c0.tar.gz
 tar xzf openssl-fuzzbench-b0593c0.tar.gz
 cd openssl-b0593c086dd303af31dc1e30233149978dd613c4
-./config --debug enable-fuzz-libfuzzer -DPEDANTIC \
-  -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION no-shared enable-tls1_3 \
-  enable-rc5 enable-md2 enable-ec_nistp_64_gcc_128 enable-ssl3 \
-  enable-ssl3-method enable-nextprotoneg enable-weak-ssl-ciphers \
-  $CFLAGS -fno-sanitize=alignment
+# Flags from pinned build.sh, minus the engine library/MSan-only no-asm; openssl.json splits them into configure + build_flags and adds --prefix.
+./config --debug enable-fuzz-libfuzzer -DPEDANTIC -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION no-shared enable-tls1_3 enable-rc5 enable-md2 enable-ec_nistp_64_gcc_128 enable-ssl3 enable-ssl3-method enable-nextprotoneg enable-weak-ssl-ciphers $CFLAGS -fno-sanitize=alignment
+# OpenSSL's Makefile defines build_generated from GENERATED_MANDATORY; openssl.json runs this as pre_make.
 make -j"$JOBS" build_generated
+# Narrow build.sh's all-target make: build.info links x509.c + test-corpus.c, not driver.c; JSON's make also passes LDFLAGS.
 make -j"$JOBS" fuzz/x509-test LDCMD="$CXX $CXXFLAGS"
 # Replay any input file:
 # ./fuzz/x509-test /absolute/path/to/input
@@ -365,10 +368,16 @@ parent/sibling configuration directory. Their docstrings cite the pinned
 FuzzBench source/build and seed-packaging evidence. The old `fetch_inputs.sh`
 entry points and consolidated helpers have been removed.
 
-`prepare.sh` orchestrates raw-source verification/download and seed generation.
-`fuzzbench_inputs.py` contains only the seed rule/copying logic and can be run
-separately against a pinned source, as shown in the seed subsections above.
-Both apply the pinned
+`prepare.sh` calls two independent stages, in order:
+
+- `fuzzbench_prepare.py`: verify/download the raw archive, or check/add source
+  support with `--setup-tree`. It neither imports the seed script nor populates
+  `inputs/`. Target compilation remains in the project JSON.
+- `fuzzbench_inputs.py`: select/generate, normalize, cache and audit the corpus.
+  It accepts `--tarfile` for a verified archive or the existing extracted-source
+  argument shown above. It does not import the source-preparation script.
+
+Only the seed stage applies the pinned
 [runner.py](https://github.com/google/fuzzbench/blob/3234e151d70f6093272a9b4155e68ee57faf986c/experiment/runner.py)
 policy: discard files larger than 1 MiB and deduplicate/name content by SHA-1.
 A SHA-256/provenance manifest is written next to the corpus, not inside it.
@@ -383,13 +392,26 @@ bash "$LAVA/target_configs/sqlite/prepare.sh" \
   --inputs-dir "$LAVA/target_configs/sqlite/fuzzbench-inputs"
 ```
 
-The four scripts have the same options. `--tarfile` accepts an explicit archive
+The four `prepare.sh` wrappers have the same options. `--tarfile` accepts an explicit archive
 filename instead of `--tar-dir`. `--source-only` only verifies/downloads the raw
-archive. `--setup-tree /absolute/source/path` only copies the local adapter if
-absent; an existing modified/possibly instrumented copy is preserved. Source
+archive. `--setup-tree /absolute/source/path` checks the harness and copies a
+local adapter only where needed and absent; an existing modified copy is preserved. Source
 archives stay untouched. Required OS packages are listed per target; scripts
 do not run sudo. libxml2 builds its seed generator in scratch space, then repeat
 calls with verified outputs skip extraction/build/generation.
+
+For separate source and seed review, respectively:
+
+```bash
+python3 "$LAVA/target_configs/openssl/fuzzbench_prepare.py" --tar-dir "$LAVA/target_bins"
+python3 "$LAVA/target_configs/openssl/fuzzbench_inputs.py" --tarfile "$LAVA/target_bins/openssl-fuzzbench-b0593c0.tar.gz" --output /tmp/openssl-inputs
+```
+
+The source script prints the archive path on stdout only with `--print-archive`,
+which `prepare.sh` uses to hand it to the seed script. Progress goes to stderr.
+The seed cache hashes the seed script and archive, so source-only documentation
+edits no longer trigger corpus extraction/generation. Each Python function has
+type hints and a docstring describing its responsibility and provenance.
 
 The current JSONs now select these harnesses and use their prepared `inputs/`.
 The previous CLI fixtures remain in `inputs-cli-backup/`. Unexpected/mixed input
