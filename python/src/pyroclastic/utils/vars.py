@@ -141,6 +141,7 @@ def get_project_env(llvm_dir: str, arch: str = "x86_64", mode: str = "default") 
     final_cflags = base_cflags + arch_flags.get(arch, []) + selected_mode_flags
 
     env = {
+        'LAVA_PYTHON': sys.executable,
         'CC': clang,
         'CXX': clang_pp,
         'CFLAGS': " ".join(final_cflags),
@@ -198,6 +199,7 @@ def prepare_project(project_data: dict, config_path: Path):
     tarfile = Path(project_data["tarfile"]).resolve()
     env = os.environ.copy()
     env.update(
+        LAVA_PYTHON=sys.executable,
         LAVA_PROJECT_CONFIG=str(config_path.resolve()),
         LAVA_CONFIG_DIR=str(config_dir),
         LAVA_TARFILE=str(tarfile),
