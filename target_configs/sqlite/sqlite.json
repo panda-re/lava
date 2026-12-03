@@ -3,7 +3,7 @@
     "db": "sqlite",
     "tarfile": "sqlite-fuzzbench-c78cbf2e86850cc6.tar.gz",
     "configure": "./configure --prefix={install_dir}",
-    "makefile_append": "ifneq ($(wildcard sqlite3.c),)\nsqlite3.c: ; @:\nendif\n.PHONY: fuzzbench-native\nfuzzbench-native: sqlite3.lo ossfuzz.o fuzzbench_driver.o\n\t$(CXX) $(CXXFLAGS) $(LDFLAGS) ossfuzz.o fuzzbench_driver.o sqlite3.o -pthread -ldl -lz -o ossfuzz\nossfuzz.o: test/ossfuzz.c sqlite3.h\n\t$(CC) $(CFLAGS) -I. -c test/ossfuzz.c -o $@\nfuzzbench_driver.o: bld/fuzzbench_driver.c\n\t$(CC) $(CFLAGS) -c bld/fuzzbench_driver.c -o $@\n",
+    "makefile_append": "ifneq ($(wildcard sqlite3.c),)\nsqlite3.c: ; @:\nendif\n.PHONY: fuzzbench-native\nfuzzbench-native: sqlite3.lo ossfuzz.o lava-driver/fuzzbench.o\n\t$(CXX) $(CXXFLAGS) $(LDFLAGS) ossfuzz.o lava-driver/fuzzbench.o sqlite3.o -pthread -ldl -lz -o ossfuzz\nossfuzz.o: test/ossfuzz.c sqlite3.h\n\t$(CC) $(CFLAGS) -I. -c test/ossfuzz.c -o $@\nlava-driver/fuzzbench.o: lava-driver/fuzzbench.c\n\t$(CC) $(CFLAGS) -c lava-driver/fuzzbench.c -o $@\n",
     "pre_make": "make sqlite3.c sqlite3.h && bash \"{config_dir}/prepare.sh\" --setup-tree \"$PWD\"",
     "instrument_exclude_dirs": "tool",
     "make": "make -j4 fuzzbench-native",
@@ -11,7 +11,7 @@
     "install": "mkdir -p {install_dir}/bin && install -m 755 ossfuzz {install_dir}/bin/ossfuzz",
     "command": "{install_dir}/bin/ossfuzz {input_file}",
     "main_file": [
-        "bld/fuzzbench_driver.c"
+        "lava-driver/fuzzbench.c"
     ],
     "dataflow": false,
     "curtail": 5000,

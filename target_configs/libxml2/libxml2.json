@@ -9,12 +9,12 @@
     "install": "mkdir -p {install_dir}/bin && install -m 755 fuzz/xml {install_dir}/bin/xml",
     "command": "{install_dir}/bin/xml {input_file}",
     "main_file": [
-        "fuzz/fuzzbench_driver.c"
+        "lava-driver/fuzzbench.c"
     ],
     "dataflow": false,
     "curtail": 5000,
     "pre_make": "bash \"{config_dir}/prepare.sh\" --setup-tree \"$PWD\"",
-    "makefile_append": ".PHONY: fuzzbench-native\nfuzzbench-native: libxml2.la\n\t$(MAKE) -C fuzz fuzz.o xml.o\n\t$(CC) $(CFLAGS) -c fuzz/fuzzbench_driver.c -o fuzz/fuzzbench_driver.o\n\t$(CXX) $(CXXFLAGS) $(LDFLAGS) fuzz/xml.o fuzz/fuzz.o fuzz/fuzzbench_driver.o .libs/libxml2.a -Wl,--push-state,-Bstatic -lz -llzma -Wl,--pop-state -o fuzz/xml\n",
+    "makefile_append": ".PHONY: fuzzbench-native\nfuzzbench-native: libxml2.la\n\t$(MAKE) -C fuzz fuzz.o xml.o\n\t$(CC) $(CFLAGS) -c lava-driver/fuzzbench.c -o lava-driver/fuzzbench.o\n\t$(CXX) $(CXXFLAGS) $(LDFLAGS) fuzz/xml.o fuzz/fuzz.o lava-driver/fuzzbench.o .libs/libxml2.a -Wl,--push-state,-Bstatic -lz -llzma -Wl,--pop-state -o fuzz/xml\n",
     "build_flags": {
         "CFLAGS": [
             "-DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION"

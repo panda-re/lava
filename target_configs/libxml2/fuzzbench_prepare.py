@@ -22,8 +22,9 @@ class Libxml2Source(SourcePreparation):
     )
     required_sources = ('fuzz/xml.c',)
     harness_binaries = ('xml',)
-    adapter_path = 'fuzz/fuzzbench_driver.c'  # Copied from target_configs/libxml2/fuzzbench_driver.c: file-reading main for the upstream fuzz/xml.c callback.
-
+    # From target_configs/libxml2/fuzzbench_driver.c:
+    # file-reading main for upstream fuzz/xml.c.
+    adapter_path = 'lava-driver/fuzzbench.c'
 
 preparation = Libxml2Source(Path(__file__))
 

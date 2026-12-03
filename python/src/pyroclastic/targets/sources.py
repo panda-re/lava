@@ -71,6 +71,8 @@ class SourcePreparation:
         FuzzBench links a fuzzing engine that supplies main; LAVA's one-file
         execution needs a file-reading main instead. adapter_path selects our
         local runner for that purpose, not missing FuzzBench harness code.
+        The FuzzBench file-runner profiles reserve lava-driver/ for added code;
+        upstream harness/library sources keep their original locations.
         """
         for relative in self.required_sources:
             if not (tree / relative).is_file():

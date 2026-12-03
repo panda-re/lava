@@ -60,6 +60,11 @@ LAVA's one-file execution. These supply file reading and optional initialization
 not replacement harness logic. FuzzBench itself uses its engine-provided `main`
 instead. OpenSSL needs no local driver; its unused copy has been removed.
 The raw tarballs contain the upstream harness code, but not the fuzzing engine.
+All three added runners are copied to `lava-driver/fuzzbench.c` in the extracted
+source tree and compiled as `lava-driver/fuzzbench.o`. Upstream harnesses stay in
+their original paths. This isolates LAVA-only code for a future export filter;
+the current packager is unchanged. Before omitting the folder, any LAVA storage
+definitions placed in its `main_file` must be linked from retained support code.
 
 These are the same pinned harness workloads, with a file-based runner. They
 are not historical container binaries: host compiler, optimization, sanitizers
@@ -197,6 +202,8 @@ curl -fL 'https://sqlite.org/src/tarball/sqlite.tar.gz?r=c78cbf2e86850cc6' \
   -o sqlite-fuzzbench-c78cbf2e86850cc6.tar.gz
 tar xzf sqlite-fuzzbench-c78cbf2e86850cc6.tar.gz
 cd sqlite
+mkdir -p lava-driver
+cp "$LAVA/target_configs/sqlite/fuzzbench_driver.c" lava-driver/fuzzbench.c
 (
   mkdir bld
   cd bld
@@ -208,9 +215,8 @@ cd sqlite
   make -j"$JOBS"
   make sqlite3.c
   $CC $CFLAGS -I. -c ../test/ossfuzz.c -o ossfuzz.o
-  cp "$LAVA/target_configs/sqlite/fuzzbench_driver.c" .
-  $CC $CFLAGS -c fuzzbench_driver.c -o fuzzbench_driver.o
-  $CXX $CXXFLAGS ossfuzz.o fuzzbench_driver.o sqlite3.o \
+  $CC $CFLAGS -c ../lava-driver/fuzzbench.c -o ../lava-driver/fuzzbench.o
+  $CXX $CXXFLAGS ossfuzz.o ../lava-driver/fuzzbench.o sqlite3.o \
     -o ossfuzz -pthread -ldl -lz
 )
 # ./bld/ossfuzz /absolute/path/to/input
@@ -272,12 +278,13 @@ cd libxml2-c7260a47f19e01f4f663b6a56fbdc2dafd8a6e7e
 ./autogen.sh --disable-shared --without-debug --without-ftp --without-http \
   --without-legacy --without-python
 make -j"$JOBS"
+mkdir -p lava-driver
+cp "$LAVA/target_configs/libxml2/fuzzbench_driver.c" lava-driver/fuzzbench.c
 (
   cd fuzz
   make fuzz.o xml.o
-  cp "$LAVA/target_configs/libxml2/fuzzbench_driver.c" .
-  $CC $CFLAGS -c fuzzbench_driver.c -o fuzzbench_driver.o
-  $CXX $CXXFLAGS xml.o fuzz.o fuzzbench_driver.o -o xml \
+  $CC $CFLAGS -c ../lava-driver/fuzzbench.c -o ../lava-driver/fuzzbench.o
+  $CXX $CXXFLAGS xml.o fuzz.o ../lava-driver/fuzzbench.o -o xml \
     ../.libs/libxml2.a -Wl,-Bstatic -lz -llzma -Wl,-Bdynamic
 )
 # ./fuzz/xml /absolute/path/to/input
@@ -345,10 +352,11 @@ mv scripts/pnglibconf.dfa.temp scripts/pnglibconf.dfa
 autoreconf -fi
 ./configure --with-libpng-prefix=OSS_FUZZ_
 make -j"$JOBS" libpng16.la
-cp "$LAVA/target_configs/libpng/fuzzbench_driver.c" .
-$CC $CFLAGS -c fuzzbench_driver.c -o fuzzbench_driver.o
+mkdir -p lava-driver
+cp "$LAVA/target_configs/libpng/fuzzbench_driver.c" lava-driver/fuzzbench.c
+$CC $CFLAGS -c lava-driver/fuzzbench.c -o lava-driver/fuzzbench.o
 $CXX $CXXFLAGS -std=c++11 -I. contrib/oss-fuzz/libpng_read_fuzzer.cc \
-  fuzzbench_driver.o .libs/libpng16.a -lz -o libpng_read_fuzzer
+  lava-driver/fuzzbench.o .libs/libpng16.a -lz -o libpng_read_fuzzer
 # ./libpng_read_fuzzer /absolute/path/to/input
 ```
 
