@@ -35,7 +35,7 @@ def save_json(path: Path, value: dict[str, Any]) -> None:
     """Publish a complete manifest/cache record atomically in its directory."""
     with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)
-        json.dump(value, stream, indent=2)
+        json.dump(value, stream, indent=4)
         stream.write('\n')
     try:
         temporary.replace(path)

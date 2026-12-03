@@ -55,12 +55,11 @@ for generated inputs so the original corpus remains separate.
 provides `main`, initialization and input delivery. For file-based LAVA/angr
 runs, something must read the file and call that callback. OpenSSL already has
 that runner (`fuzz/test-corpus.c`), so this guide uses its `x509-test` target.
-SQLite, libxml2 and libpng each have a project-local `fuzzbench_driver.c`
-in `target_configs/<target>/`. OpenSSL also carries a copy for a self-contained
-configuration bundle, but uses its upstream runner instead.
-It supplies only file reading and optional initialization; the target harness
-stays upstream code. Previously this was generated inline; that boilerplate is
-now a normal, reviewable support file.
+SQLite, libxml2 and libpng still need the project-local `fuzzbench_driver.c` for
+LAVA's one-file execution. These supply file reading and optional initialization,
+not replacement harness logic. FuzzBench itself uses its engine-provided `main`
+instead. OpenSSL needs no local driver; its unused copy has been removed.
+The raw tarballs contain the upstream harness code, but not the fuzzing engine.
 
 These are the same pinned harness workloads, with a file-based runner. They
 are not historical container binaries: host compiler, optimization, sanitizers

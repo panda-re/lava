@@ -66,6 +66,11 @@ class SourcePreparation:
         --setup-tree invokes this method. Never replace an existing, possibly
         instrumented driver or modify the raw archive. Targets whose upstream
         tree already supplies a file runner leave adapter_path unset.
+
+        The upstream harness callback and the program's main are separate:
+        FuzzBench links a fuzzing engine that supplies main; LAVA's one-file
+        execution needs a file-reading main instead. adapter_path selects our
+        local runner for that purpose, not missing FuzzBench harness code.
         """
         for relative in self.required_sources:
             if not (tree / relative).is_file():

@@ -22,7 +22,7 @@ class LibpngSource(SourcePreparation):
     )
     required_sources = ('contrib/oss-fuzz/libpng_read_fuzzer.cc',)
     harness_binaries = ('libpng_read_fuzzer',)
-    adapter_path = 'fuzzbench_driver.c'
+    adapter_path = 'fuzzbench_driver.c'  # Copied from target_configs/libpng/fuzzbench_driver.c: file-reading main for the upstream contrib/oss-fuzz/libpng_read_fuzzer.cc callback.
 
 
 preparation = LibpngSource(Path(__file__))

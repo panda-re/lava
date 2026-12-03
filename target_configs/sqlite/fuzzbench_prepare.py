@@ -22,7 +22,7 @@ class SQLiteSource(SourcePreparation):
     )
     required_sources = ('test/ossfuzz.c',)
     harness_binaries = ('ossfuzz',)
-    adapter_path = 'bld/fuzzbench_driver.c'
+    adapter_path = 'bld/fuzzbench_driver.c'  # Copied from target_configs/sqlite/fuzzbench_driver.c: file-reading main for the upstream test/ossfuzz.c callback.
 
 
 preparation = SQLiteSource(Path(__file__))

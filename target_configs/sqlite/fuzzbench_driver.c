@@ -10,7 +10,9 @@ extern int LLVMFuzzerInitialize(int *, char ***) __attribute__((weak));
 extern int LLVMFuzzerTestOneInput(const uint8_t *, size_t);
 
 int main(int argc, char **argv) {
-    if (LLVMFuzzerInitialize) LLVMFuzzerInitialize(&argc, &argv);
+    if (LLVMFuzzerInitialize) {
+        LLVMFuzzerInitialize(&argc, &argv);
+    }
     if (argc != 2) {
         fprintf(stderr, "usage: %s INPUT\n", argv[0]);
         return 2;
