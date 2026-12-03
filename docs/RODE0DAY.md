@@ -7,12 +7,12 @@ Conventions for rode0days:
 
 
 Instructions for generating competition:
-1. Identify targets, build configs, run lava.sh
-2. Create directory ~/rode0day/[date] and touch info.yaml
-3. Run competition.sh with at least 100-200 bugs (-m 200)
-4. Examine generated corpus, if you're unhappy with it, rerun competition
-5. Update info.yaml with instructions to run the challenge
-5. Backup corpus directory onto NAS
+1. Identify targets, build configs, run `lava` to mine and sanitize the project
+2. Create directory `~/rode0day/[date]`
+3. Run `lava-competition -p TARGET --output-dir ~/rode0day/[date]/[challenge-short-name] -m 200`
+4. Examine the generated public/private corpus and rerun if its yield or artifacts are unsuitable
+5. Use `private/manifest.json` as the answer key and challenge metadata; it supersedes `info.yaml`
+6. Backup the corpus directory onto the NAS
 
 For binary challenges:
 6. Build challenge and libraries
