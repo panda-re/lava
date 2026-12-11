@@ -157,6 +157,16 @@ struct PriQueryPointHandler : public LavaMatchHandler {
         }))));
     }
 
+    LExpr LogChaffPayload(const Bug *bug, LExpr payload) {
+        if (!ArgCompetition) {
+            return payload;
+        }
+        return LBlock({
+            LFunc("LAVALOG", { LDecimal(bug->id), LDecimal(1), LDecimal(1) }),
+            payload
+        });
+    }
+
     // Using assembly code directly as Chaff bugs are meant to annoy exploit hunters
     std::string AttackChaffBugs(ASTLoc ast_loc) {
         std::stringstream result_ss;
@@ -170,9 +180,10 @@ struct PriQueryPointHandler : public LavaMatchHandler {
                 LvalBytes extra_bytes(extra_dua_bytes);
                 LExpr checker = Test(bug) && LFunc("lava_check_state", { LDecimal(extra_data_slots[extra_bytes]) });
                 result_ss << LIf(checker.render(), {
+                    LogChaffPayload(bug,
                     // We already know the value is 0 given the constraints
                     // see lavaTool.h and the overconstaint macros
-                    InjectDivByZero(LavaGetExtra(extra_data_slots.at(extra_bytes)))
+                    InjectDivByZero(LavaGetExtra(extra_data_slots.at(extra_bytes))))
                 });
             // 2. CHAFF_STACK_UNUSED
             } else if (bug->type == Bug::CHAFF_STACK_UNUSED) {
@@ -181,19 +192,22 @@ struct PriQueryPointHandler : public LavaMatchHandler {
                 if (DebugInject) {
                     // Validation mode: Force a SIGFPE crash using portable multi-arch inline assembly
                     result_ss << LIf(Test(bug).render(), {
-                        InjectDivByZero(LDecimal(0))
+                        LogChaffPayload(bug, InjectDivByZero(LDecimal(0)))
                     });
                 } else {
                     // Normal Chaff mode: Silently corrupt ONLY the 8-byte dummy stack window
-                    result_ss << LIf(Test(bug).render(), {
+                    LExpr stack_payload = LBlock({
                     // 1. Write exactly 8 random bytes starting at lava_chaff_var_1, overflowing into var_0
-                    LFunc("memcpy", {
-                        LCast("void*", LStr("&lava_chaff_var_1")),
-                        LRandomBytes(8),
-                        LStr("sizeof(int) * 2")
-                    }),
-                    // 2. Fake data flow: Pass overwritten dummy value up the caller chain
-                    LAssign(LDeref(LStr(ARG_NAME)), LStr("*(int*)&lava_chaff_var_1"))
+                        LFunc("memcpy", {
+                            LCast("void*", LStr("&lava_chaff_var_1")),
+                            LRandomBytes(8),
+                            LStr("sizeof(int) * 2")
+                        }),
+                        // 2. Fake data flow: Pass overwritten dummy value up the caller chain
+                        LAssign(LDeref(LStr(ARG_NAME)), LStr("*(int*)&lava_chaff_var_1"))
+                    });
+                    result_ss << LIf(Test(bug).render(), {
+                        LogChaffPayload(bug, stack_payload)
                     });
                 }
             // 3. CHAFF_STACK_CONST
@@ -214,7 +228,9 @@ struct PriQueryPointHandler : public LavaMatchHandler {
                 }, {
                     LFunc("__builtin_trap", {})
                 }))));
-                result_ss << LIf(checker.render(), { stack_payload });
+                result_ss << LIf(checker.render(), {
+                    LogChaffPayload(bug, stack_payload)
+                });
             // 4. CHAFF_HEAP_CONST
             // TODO: It is likely broken, because it only works on an old glibc
             } else if (bug->type == Bug::CHAFF_HEAP_CONST) {
@@ -224,20 +240,20 @@ struct PriQueryPointHandler : public LavaMatchHandler {
 
                 result_ss << LIf(checker.render(), {
                     LIfDef("__x86_64__", {
-                        LBlock({
+                        LogChaffPayload(bug, LBlock({
                             LAssign(LStr("void *lava_chaff_pointer"), LFunc("malloc", {LHex(0x20)})),
                             LAssign(LStr("*((long long*)(((char*)lava_chaff_pointer)+0x10))"), LDecimal(32)),
                             LAssign(LStr("*((long long*)(((char*)lava_chaff_pointer)+0x20))"), LDecimal(24)),
                             LAssign(LStr("*((long long*)(((char*)lava_chaff_pointer)+0x28))"), LavaGetExtra(extra_data_slots.at(extra_bytes)))
-                        })
+                        }))
                     }),
                     LIfDef("__i386__", {
-                        LBlock({
+                        LogChaffPayload(bug, LBlock({
                             LAssign(LStr("void *lava_chaff_pointer"), LFunc("malloc", {LHex(0x20)})),
                             LAssign(LStr("*((int*)(((char*)lava_chaff_pointer)+0x18))"), LDecimal(16)),
                             LAssign(LStr("*((int*)(((char*)lava_chaff_pointer)+0x20))"), LDecimal(12)),
                             LAssign(LStr("*((int*)(((char*)lava_chaff_pointer)+0x24))"), LavaGetExtra(extra_data_slots.at(extra_bytes)))
-                        })
+                        }))
                     })
                 });
             }
@@ -281,7 +297,7 @@ struct PriQueryPointHandler : public LavaMatchHandler {
                     result_ss << LIf(Test(bug).render(), {
                         LBlock({
                             // It's always safe to call lavalog here since we're in the if
-                            LFunc("LAVALOG", {LDecimal(1), LDecimal(1), LDecimal(bug->id)}),
+                            LFunc("LAVALOG", {LDecimal(bug->id), LDecimal(1), LDecimal(1)}),
                             asm_payload
                         })
                     });

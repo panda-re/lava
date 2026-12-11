@@ -4,6 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 include-package-data = true
+script-files = ["scripts/docker-shell.sh"]
 
 [tool.pytest.ini_options]
 # Add both 'src' (for your code) and 'tests' (for generated lava_pb2)
@@ -81,6 +82,9 @@ classifiers = [
     "Natural Language :: English"
 ]
 [project.scripts]
+lava-competition = "pyroclastic.competition:main"
+lava-grade-competition = "pyroclastic.competition.grade_competition:main"
+lava-strip-macros = "pyroclastic.competition.replace_macros:main"
 lava-compare = "pyroclastic.utils.compare_architectures:main"
 lava = "pyroclastic.lava:main"
 lava-dump = "pyroclastic.utils.database_types:main"

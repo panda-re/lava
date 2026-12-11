@@ -10,7 +10,7 @@ import shutil
 import platform
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Any
 # LAVA imports
 from ..utils.vars import LavaPaths
 from ..utils.funcs import get_inject_parser, read_compile_db, unpack_tar, configure_project, preprocess, run_local, make_and_install, git_addable_c_files, apply_replacements
@@ -22,7 +22,7 @@ start_time = time.time()
 
 
 # get list of bugs either from cmd line or db
-def get_bug_list(arguments: argparse.Namespace, db: LavaDatabase, allowed_bugtypes):
+def get_bug_list(arguments: argparse.Namespace, db: LavaDatabase, allowed_bugtypes) -> list[int]:
     print("Picking bugs to inject.")
     sys.stdout.flush()
 
@@ -59,7 +59,7 @@ def get_bug_list(arguments: argparse.Namespace, db: LavaDatabase, allowed_bugtyp
     return bug_list
 
 
-def get_bugs_parent(lava_paths: LavaPaths):
+def get_bugs_parent(lava_paths: LavaPaths) -> str:
     """
     Choose directory into which we are going to put buggy source. locking etc.
     is so that two instances of inject.py can run at same time, and they use
@@ -146,22 +146,31 @@ def get_allowed_bugtype_num(arguments: argparse.Namespace) -> list[int]:
     return allowed_bugtype_nums
 
 
-def validate_bug_targets(db: LavaDatabase, bug_ids):
-    """Validate all observations before generating helpers or changing sources."""
-    bugs = get_bugs(db, bug_ids)
+def validate_bug_targets(db: LavaDatabase, bug_ids: list[int]) -> list[Bug]:
+    """
+    Validate all observations before generating helpers or changing sources.
+    The validation check is as follows:
+    1. All bug IDs must exist in the database.
+    2. All bugs must have completed analysis for the current project (matching architecture and command).
+    3. All bugs must have their associated file taint inputs complete and valid.
+    4. All extra DUAs referenced by the bugs must exist in the database.
+    This does NOT do any validation of the actual source code or build environment;
+    it only checks the database state.
+    """
+    bugs: list[Bug] = get_bugs(db, bug_ids)
     missing = set(bug_ids) - {bug.id for bug in bugs}
     if missing:
         raise ValueError(f"Unknown bug IDs: {sorted(missing)}")
     for bug in bugs:
-        inputs = [bug.trigger_relationship.dua_relationship.file_taint]
+        file_taint_inputs = [bug.trigger_relationship.dua_relationship.file_taint]
         for extra_id in bug.extra_duas:
             extra = db.session.get(DuaBytes, extra_id)
             if extra is None:
                 raise ValueError(f"Bug {bug.id} references missing DuaBytes {extra_id}")
-            inputs.append(extra.dua_relationship.file_taint)
+            file_taint_inputs.append(extra.dua_relationship.file_taint)
         if bug.execution is not None:
-            inputs.append(bug.execution.input)
-        for source in inputs:
+            file_taint_inputs.append(bug.execution.input)
+        for source in file_taint_inputs:
             if (source is None or not source.complete or
                     source.architecture != db.project['qemu'] or
                     source.command != db.project['command']):
@@ -171,9 +180,14 @@ def validate_bug_targets(db: LavaDatabase, bug_ids):
     return bugs
 
 
-def inject_bugs(bug_list, db: LavaDatabase, lava_p : LavaPaths, project: dict, arguments: argparse.Namespace,
+
+def inject_bugs(bug_list: list[int], db: LavaDatabase, lava_p : LavaPaths, project: dict, arguments: argparse.Namespace,
                 dataflow: bool = False, competition: bool = False,
-                lavatoolseed: int = 0):
+                lavatoolseed: int = 0) -> tuple[Build, list[str], dict[int, list[bytes]]]:
+    """
+    Injects the specified bugs into the source code, prepares the build environment,
+    and returns the build object, unfuzzed input files, and bug solutions.
+    """
     # TODO: don't pass args, just pass the data we need to run
     # TODO: split into multiple functions, this is huge
 
@@ -208,11 +222,6 @@ def inject_bugs(bug_list, db: LavaDatabase, lava_p : LavaPaths, project: dict, a
             f"{len(zero_magic)} selected bug(s) have magic == 0 (e.g. {zero_magic[:5]}), so they can't "
             f"be triggered correctly. They were likely mined before Bug magics were generated in Python; "
             f"re-run bug mining (lava -tc <project>) to regenerate them.")
-
-    # TODO: Maybe there is a better way to filter ATPs on bug mining phase?
-    # print("\nFiltering bug list to prevent ATP overloading...")
-    # limited_bug_ids = limit_atp_reuse(bugs_to_inject, default_max=1)
-    # bugs_to_inject = [b for b in bugs_to_inject if b.id in limited_bug_ids]
 
     # collect set of src files into which we must inject code
     src_files : set = collect_src_and_print(bugs_to_inject, db)
@@ -252,6 +261,7 @@ def inject_bugs(bug_list, db: LavaDatabase, lava_p : LavaPaths, project: dict, a
     for f in sorted(all_c_files):
         print("  - {}".format(f))
 
+    # Modify source code to inject the vulnerabilities using Clang
     def modify_source(file_name: str):
         return run_lavatool(bugs_to_inject, lava_p, project, file_name, knob_trigger=arguments.knobTrigger,
                             dataflow=dataflow, competition=competition, randseed=lavatoolseed)
@@ -316,7 +326,8 @@ def inject_bugs(bug_list, db: LavaDatabase, lava_p : LavaPaths, project: dict, a
     return build, input_files, bug_solutions
 
 
-def build_and_package(build: Build, lp: LavaPaths, db: LavaDatabase):
+def build_and_package(build: Build, lp: LavaPaths, db: LavaDatabase,
+                      competition: bool = False) -> bool:
     """Compiles the mutated source code branch and generates distribution tarballs."""
     build_label = str(build.id)
 
@@ -332,6 +343,7 @@ def build_and_package(build: Build, lp: LavaPaths, db: LavaDatabase):
         lava_path=lp,
         main_directory=lp.bugs_build,
         environment="inject",
+        competition=competition,
         capture_build=True
     )
 
@@ -397,7 +409,7 @@ def build_and_package(build: Build, lp: LavaPaths, db: LavaDatabase):
 
 
 def mutate_file(unfuzzed_filename: str, fuzz_labels_list: list, new_filename: str, bug: Bug,
-            kt: bool = False, knob: int = 0, solution: Optional[list] = None):
+            kt: bool = False, knob: int = 0, solution: Optional[list] = None) -> None:
     """
     Mutates a baseline input file by injecting precise byte sequences at tainted offsets
     to satisfy execution triggers for a target LAVA bug.
@@ -481,7 +493,7 @@ def mutate_file(unfuzzed_filename: str, fuzz_labels_list: list, new_filename: st
 # run lavatool on this file to inject any parts of this list of bugs
 def run_lavatool(bug_list: List[Bug], lp: LavaPaths, project: dict, filename: str,
                  knob_trigger: bool = False, dataflow : bool = False, competition : bool = False,
-                 randseed: int = 0):
+                 randseed: int = 0) -> dict[int, list[bytes]]:
     lt_debug = False
     print("Running lavaTool on [{}]...".format(filename))
     if len(bug_list) == 0:
@@ -569,69 +581,6 @@ def run_lavatool(bug_list: List[Bug], lp: LavaPaths, project: dict, filename: st
                     continue
                 solutions[bug_id].append(struct.pack("<I", int(val, 16)))
     return solutions
-
-
-def limit_atp_reuse(bugs: List[Bug], default_max: int = 1):
-    """
-    Filters the bug list to limit ATP reuse dynamically based on BugKind.
-    Prevents multiple bugs from stacking on the same AST location if one of them
-    modifies structure geometry (like malloc modifications).
-    """
-    # Define structural/destructive bug kinds that MUST dominate a line exclusively
-    STRUCTURAL_BUGS = {
-        BugKind.BUG_MALLOC_OFF_BY_ONE,
-        BugKind.BUG_REL_WRITE
-    }
-
-    # Track which bug types have claimed a specific source line location
-    # Map: (filename, line) -> set(BugKind)
-    location_claims = {}
-    
-    # Track execution counts for restricted types on a specific line
-    # Map: ((filename, line), BugKind) -> int
-    type_counts = {}
-
-    uniq_bugs = []
-
-    for bug in bugs:
-        b_type = bug.type
-        # Extract location properties
-        tloc = (bug.atp_relationship.loc.filename, bug.atp_relationship.loc.begin.line)
-        
-        # Initialize the set of bug types sharing this line if not present
-        if tloc not in location_claims:
-            location_claims[tloc] = set()
-            
-        existing_claims = location_claims[tloc]
-
-        # RULE 1: If a structural bug (like malloc) already claimed this line, 
-        # do not let ANY other bug type (even infinite ones) share it.
-        if any(b in STRUCTURAL_BUGS for b in existing_claims) and b_type not in STRUCTURAL_BUGS:
-            continue
-            
-        # RULE 2: If this bug is structural, but non-structural bugs already claimed the line,
-        # skip it to protect the existing AST modifications from clobbering.
-        if b_type in STRUCTURAL_BUGS and any(b not in STRUCTURAL_BUGS for b in existing_claims):
-            continue
-
-        # Handle filtering for unrestricted types if they cleanly own the line
-        if b_type == BugKind.BUG_PTR_ADD or b_type == BugKind.BUG_RET_BUFFER or b_type == BugKind.BUG_PRINTF_LEAK:
-            location_claims[tloc].add(b_type)
-            uniq_bugs.append(bug.id)
-            continue
-
-        # Enforce strict line limit for structural bugs (e.g., max 1 malloc bug per line)
-        seen_key = (tloc, b_type)
-        if seen_key not in type_counts:
-            type_counts[seen_key] = 0
-            
-        if type_counts[seen_key] < 1:  # Enforce absolute cap of 1
-            type_counts[seen_key] += 1
-            location_claims[tloc].add(b_type)
-            uniq_bugs.append(bug.id)
-
-    print("Limited ATP reuse: Had {} bugs, now have {} after type-aware filtering".format(len(bugs), len(uniq_bugs)))
-    return uniq_bugs
 
 
 # Build a set of src/input files that we need to modify to inject these bugs
@@ -836,7 +785,8 @@ def fuzzed_input_for_bug(build_dir: Path, bug: Bug, seed_input_file: str) -> str
 
 def validate_bug(db: LavaDatabase, lp: LavaPaths, project: dict, bug: Bug,
                  build: Build, arguments: argparse.Namespace,
-                 unfuzzed_outputs=None, competition: bool = False, solution=None) -> dict:
+                 unfuzzed_outputs=None, competition: bool = False, 
+                 solution=None, runner=None) -> dict[str, Any]:
     """
     Mutate this bug's seed, run the injected build on it, and record whether the bug
     manifested.
@@ -844,6 +794,7 @@ def validate_bug(db: LavaDatabase, lp: LavaPaths, project: dict, bug: Bug,
         The bug's manifest.json result: seed, fuzzed input and crash paths (relative
         to build<N>/), exit code, and validated.
     """
+    run_program = runner or run_modified_program
     build_dir = get_build_dir(lp, build)
     # Picked once, and from the input the bug was mined from -- not at random --
     # so the filename and the mutated bytes agree and the offsets are right.
@@ -866,7 +817,7 @@ def validate_bug(db: LavaDatabase, lp: LavaPaths, project: dict, bug: Bug,
     mutate_file(str(unfuzzed_input_file), fuzz_labels_list, fuzzed_input_file_name, bug,
             solution=solution, **mutfile_kwargs)
     file_taint = bug.trigger_relationship.dua_relationship.file_taint
-    rv, output = run_modified_program(project, lp.bugs_install,
+    rv, output = run_program(project, lp.bugs_install,
                                       fuzzed_input_file_name, shell=True,
                                       command=file_taint.command if file_taint else None)
     print(f"retval = {rv}")
@@ -932,16 +883,21 @@ def validate_bug(db: LavaDatabase, lp: LavaPaths, project: dict, bug: Bug,
 def validate_bugs(bug_list: list[int], db: LavaDatabase, lp: LavaPaths,
                   project: dict, input_files: list[str], build : Build,
                   arguments: argparse.Namespace, competition: bool = False, bug_solutions=None,
-                  bug_results: Optional[dict] = None):
+                  bug_results: Optional[dict] = None, runner=None, require_validated: bool = True) -> list[int]:
     """
     bug_results, if given, is filled with bug id -> validate_bug() result as each bug
     is tested. It's owned by the caller so results survive an assert partway through,
     and main() can still write a (partial) manifest.json.
+
+    Completes two tasks:
+    1- Confirms the modified program does NOT crash on the original seeds
+    2- Confirms the modified program DOES crash on the fuzzed inputs for each bug, and records
     """
+    run_program = runner or run_modified_program
+    runner_kwargs = {"runner": runner} if runner is not None else {}
     bugs_to_inject = validate_bug_targets(db, bug_list)
     if bug_results is None:
         bug_results = {}
-    timeout = project.get('timeout', 5)
 
     print("------------\n")
     # first, try the original files
@@ -955,7 +911,7 @@ def validate_bugs(bug_list: list[int], db: LavaDatabase, lp: LavaPaths,
             continue
         unfuzzed_input = seed_input_for_bug(project, bug)
         file_taint = bug.trigger_relationship.dua_relationship.file_taint
-        rv, output = run_modified_program(project, lp.bugs_install,
+        rv, output = run_program(project, lp.bugs_install,
                                           unfuzzed_input, shell=True,
                                           command=file_taint.command if file_taint else None)
         unfuzzed_outputs[input_id] = output
@@ -966,7 +922,7 @@ def validate_bugs(bug_list: list[int], db: LavaDatabase, lp: LavaPaths,
             print(decode_output(output[0]))
             print()
             print(decode_output(output[1]))
-            assert False  # Fails on original input
+            assert False, "buggy program fails on original input - Exit code {} does not match expected {}".format(rv, arguments.exitCode)
         else:
             print("buggy program succeeds on original input {} "
                   "with exit code {}".format(unfuzzed_input, rv))
@@ -990,18 +946,19 @@ def validate_bugs(bug_list: list[int], db: LavaDatabase, lp: LavaPaths,
             result = validate_bug(db, lp, project, bug, build,
                                   arguments, unfuzzed_outputs,
                                   competition=competition,
-                                  solution=bug_solutions[bug.id])
+                                  solution=bug_solutions[bug.id], **runner_kwargs)
         else:
             print("No known solution for bug with id={}".format(bug.id))
             result = validate_bug(db, lp, project, bug, build,
                                   arguments, unfuzzed_outputs,
-                                  competition=competition)
+                                  competition=competition, **runner_kwargs)
         bug_results[bug.id] = result
         if result["validated"]:
             real_bugs.append(bug.id)
         print()
     # This is assert is needed in case injection fails to plant a bug, especially 50 times, should be flagged.
-    assert len(real_bugs) > 0
+    if require_validated:
+        assert len(real_bugs) > 0
     if len(bugs_to_inject) > 0:
         f = float(len(real_bugs)) / len(bugs_to_inject)
         print(u"yield {:.2f} ({} out of {}) real bugs (95% CI +/- {:.2f}) "
@@ -1013,7 +970,6 @@ def validate_bugs(bug_list: list[int], db: LavaDatabase, lp: LavaPaths,
     print("TESTING COMPLETE")
 
     db.session.commit()
-
     return real_bugs
 
 
@@ -1024,26 +980,34 @@ def process_crash(buf: str) -> list[int]:
 
     returns list of bug_ids (ints) seen
     """
-    bugs = []
+    bugs = set()
 
     def get_bug_id(line_iterator: str):
         if len(line_iterator.split(":")) > 2:
             return int(line_iterator.split(": ")[1].split(": ")[0])
         return None
 
+    if isinstance(buf, bytes):
+        buf = buf.decode("utf-8", errors="replace")
     for line in buf.split("\n"):
         if line.startswith("LAVALOG:"):
             bug_id = get_bug_id(line)
             if bug_id:
-                bugs.append(bug_id)
+                bugs.add(bug_id)
 
-    return bugs
+    return sorted(bugs)
 
 
 def check_architecture_compatibility(target_arch: str, strict_64_only: bool = True) -> bool:
     """
     Verifies if the local host machine can natively execute the compiled target.
     Handles legacy 32-bit execution boundaries and halts if cross-compilation is required.
+    Args:
+        target_arch (str): The architecture of the compiled target (e.g., 'x86_64', 'aarch64').
+        strict_64_only (bool): If True, enforces strict 64-bit to 64-bit matching. If False, allows certain 32-bit binaries to run on 64-bit
+        hosts (e.g., i386 on x86_64, arm on aarch64).
+    Returns:
+        bool: True if the host can natively execute the target architecture, False otherwise.
     """
     # 1. Normalize architecture keys to match get_valid_architectures() specs
     host_raw = platform.machine().lower()
@@ -1101,6 +1065,8 @@ def nuke_invalid_lava_bugs(db: LavaDatabase):
     Done as one DELETE in Postgres: the bug table can hold tens of millions of rows, and loading them
     as ORM objects (plus three lazy loads each) ran out of memory on libxml2 (10.1M bugs).
     Bugs already used by a build or run are left alone.
+    Args:
+        db: LavaDatabase object
     """
     print("Scanning database to nuke invalid real-bugs tied to chaff nodes...")
     chaff_types = [kind.value for kind in BugKind if "CHAFF" in kind.name]
@@ -1224,7 +1190,7 @@ def write_build_manifest(db: LavaDatabase, lp: LavaPaths, build: Build, bug_list
     manifest_path = build_dir / "manifest.json"
     tmp_path = build_dir / "manifest.json.tmp"
     with open(tmp_path, "w") as f:
-        json.dump(manifest, f, indent=2)
+        json.dump(manifest, f, indent=4)
     os.replace(tmp_path, manifest_path)
     print(f"Manifest for build{build.id} written to {manifest_path}")
 
@@ -1274,7 +1240,7 @@ def main(arguments: argparse.Namespace, lp: LavaPaths):
         # Graceful exit (or 'continue' if you place this inside a loop!)
         return
 
-    build_success = build_and_package(build, lp, db)
+    build_success = build_and_package(build, lp, db, competition=arguments.competition)
     if not build_success:
         raise RuntimeError("LavaTool failed to build target binary")
 
