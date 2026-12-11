@@ -146,8 +146,11 @@ magmalyze -p lcms2 --timeout 3600 --seed 1 --output-dir tune/lcms2
 | `--max-flips-per-edge` | 4 | If flips pile up on a few branches (e.g. a byte loop) and new inputs stop reaching new code, lower it. If flips run out early (live drops to 0 before the timeout), raise it or use 0 (unlimited). |
 | seed filter | on | Keep it on. `--no-seed-filter` only makes sense to re-explore what the seeds already cover. |
 
-Then check the result before tainting anything: run `lava-coverage` with the generated inputs
-and confirm they reach code the seeds don't.
+The `coverage_distance/` package measures generated-input novelty and competition
+bug placement. Use `magmalyze-rank` before tainting with `--baseline` and
+`--metric blocks` for configurable CFG-depth selection, or keep LLVM region
+novelty as the default. `magmalyze-distance` measures placement in a completed
+competition artifact. Both accept `--cache-dir` to reuse graph/coverage work.
 
 ### Long runs and SLURM
 The run length is just `--timeout` in seconds (default 3600 = 1 hour). For a 24-hour job, give
