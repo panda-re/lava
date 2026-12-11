@@ -58,7 +58,8 @@ dependencies = [
     "sqlalchemy>=2.0",
     "tabulate",
     "psycopg2-binary",
-    "ijson"
+    "ijson",
+    "pyelftools"
 ]
 license = "GPL-2.0"
 classifiers = [
@@ -94,6 +95,8 @@ lava-coverage = "pyroclastic.magmalyze.coverage:main"
 lava-seed-minimize = "pyroclastic.magmalyze.seed_minimize:main"
 magmalyze = "pyroclastic.magmalyze.angr_concolic_explore:main"
 magmalyze-demo = "pyroclastic.magmalyze.explore_demo:main"
+magmalyze-rank = "pyroclastic.magmalyze.coverage_distance.input_ranking:main"
+magmalyze-distance = "pyroclastic.magmalyze.coverage_distance.bug_distance:main"
 # Mostly used for Testing
 taint-plog = "pyroclastic.taint.bug_mining:main"
 mine-plog = "pyroclastic.taint.find_bug_injection:main"
