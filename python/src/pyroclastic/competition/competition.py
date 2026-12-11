@@ -827,6 +827,10 @@ def generate(args: argparse.Namespace) -> None:
             for path in sorted(folder.rglob('*'))
             if path.is_file() and path.name not in {'manifest.json', 'challenge.json'}
         }
+        # Capture LAVALOG-derived coordinates on each final variant before archiving.
+        # These remain private; the public challenge contains no bug identity maps.
+        from ..magmalyze.coverage_distance.artifacts import collect_competition_metadata
+        manifest['coverage_distance'] = collect_competition_metadata(competition_output_directory, manifest)
         manifest['complete'] = True
         public_archive = competition_output_directory / f'{lp.name}-public.tar.gz'
         private_archive = competition_output_directory / f'{lp.name}-private.tar.gz'

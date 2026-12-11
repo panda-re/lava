@@ -1,5 +1,6 @@
 """Remove only LAVA grading definitions and expression wrappers from C/C++."""
 import argparse
+from bisect import bisect_right
 from pathlib import Path
 import re
 import shutil
@@ -46,29 +47,30 @@ def strip_definitions(source: str) -> str:
     return ''.join(line for i, line in enumerate(kept) if i not in remove)
 
 
-def replace_wrappers(source: str) -> str:
-    """
-    Replace balanced macro calls, including nested and multiline expressions.
+def wrapper_calls(source: str) -> list[dict]:
+    """Find token-aware wrapper spans without matching comments or definitions.
+
     Args:
-        source: The source string to process.
+        source: C/C++ source retaining competition grading wrappers.
     Returns:
-        The string with macro calls replaced.
+        Call and argument character spans, including nested invocations.
     """
     tokens = list(TOKEN.finditer(source))
-    index = 0
-    output = []
-    cursor = 0
-    while index < len(tokens):
-        token = tokens[index]
+    directives = list(re.finditer(r'^[ \t]*#(?:[^\n]*\\\n)*[^\n]*(?:\n|$)', source, re.M))
+    directive_starts = [match.start() for match in directives]
+    calls = []
+    for index, token in enumerate(tokens):
         name = token.group()
         if name not in ('LAVALOG', 'DFLOG'):
-            index += 1
+            continue
+        directive = bisect_right(directive_starts, token.start()) - 1
+        if directive >= 0 and token.start() < directives[directive].end():
             continue
         opening = index + 1
-        while opening < len(tokens) and tokens[opening].group().isspace():
+        while opening < len(tokens) and (tokens[opening].group().isspace()
+                or tokens[opening].group().startswith(('/*', '//'))):
             opening += 1
         if opening == len(tokens) or tokens[opening].group() != '(':
-            index += 1
             continue
         depth, end, starts, args = 1, opening + 1, tokens[opening].end(), []
         while end < len(tokens):
@@ -78,22 +80,66 @@ def replace_wrappers(source: str) -> str:
             elif value == ')':
                 depth -= 1
                 if depth == 0:
-                    args.append(source[starts:tokens[end].start()])
+                    args.append((starts, tokens[end].start()))
                     break
             elif value == ',' and depth == 1:
-                args.append(source[starts:tokens[end].start()])
+                args.append((starts, tokens[end].start()))
                 starts = tokens[end].end()
             end += 1
         expected = 3 if name == 'LAVALOG' else 2
         if depth or len(args) != expected:
             raise ValueError(f'Malformed {name} wrapper')
+        calls.append({'name': name, 'start': token.start(), 'end': tokens[end].end(),
+                      'args': args})
+    return calls
+
+
+def replace_wrappers(source: str, *, locations: list | None = None) -> str:
+    """Strip wrappers, optionally recording LAVALOG value spans in the OUTPUT.
+
+    Locations are private metadata for matching bug IDs to stripped public source;
+    they are never inserted into the public source text.
+
+    Args:
+        source: Source after grading macro definitions have been removed.
+        locations: Optional list receiving bug IDs and stripped-source spans.
+    Returns:
+        Source with wrappers replaced by their original expression values.
+    """
+    output, cursor, written = [], 0, 0
+    for call in wrapper_calls(source):
+        if call['start'] < cursor:
+            continue  # Nested value wrappers are handled by recursive rewriting.
+        name = call['name']
+        args = [source[start:end] for start, end in call['args']]
+        nested = []
         if name == 'LAVALOG':
-            replacement = '(' + replace_wrappers(args[1].strip()) + ')'
+            value = replace_wrappers(args[1].strip(), locations=nested if locations is not None else None)
+            replacement = '(' + value + ')'
+            value_offset = 1
         else:
-            replacement = '(data_flow[' + replace_wrappers(args[0].strip()) + '] = (' + replace_wrappers(args[1].strip()) + '))'
-        output.extend((source[cursor:token.start()], replacement))
-        cursor = tokens[end].end()
-        index = end + 1
+            prefix = '(data_flow[' + replace_wrappers(args[0].strip()) + '] = ('
+            value = replace_wrappers(args[1].strip(), locations=nested if locations is not None else None)
+            replacement = prefix + value + '))'
+            value_offset = len(prefix)
+        before = source[cursor:call['start']]
+        base = written + len(before)
+        if locations is not None:
+            locations.extend({**item, 'start': base + value_offset + item['start'],
+                              'end': base + value_offset + item['end'],
+                              'call_end': base + value_offset + item['call_end']} for item in nested)
+            if name == 'LAVALOG':
+                literal = re.fullmatch(r'\s*(0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*\s*', args[0])
+                if not literal:
+                    raise ValueError('LAVALOG bug ID must be an integer literal for source mapping')
+                locations.append({'bug_id': int(literal[1], 16 if literal[1].lower().startswith('0x') else 10),
+                                  'start': base + 1, 'end': base + 1 + len(value),
+                                  'call_end': base + len(replacement),
+                                  'payload_logger': bool(re.fullmatch(r'\s*1[uUlL]*\s*', args[1]))
+                                  and bool(re.fullmatch(r'\s*1[uUlL]*\s*', args[2]))})
+        output.extend((before, replacement))
+        written = base + len(replacement)
+        cursor = call['end']
     output.append(source[cursor:])
     return ''.join(output)
 
