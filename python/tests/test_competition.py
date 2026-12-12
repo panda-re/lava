@@ -74,23 +74,31 @@ def test_competition_allows_crashable_chaff_and_warns_for_heap_chaff():
         ])
 
 
-def test_crash_runner_parses_timeout_and_logging(tmp_path):
-    install = tmp_path / "install"
-    install.mkdir()
-    target = install / "target"
+def test_crash_runner_reports_timeout_without_crash(tmp_path):
+    target = tmp_path / "target"
+    target.write_text("#!/bin/bash\nsleep 10\n")
+    target.chmod(0o755)
+
+    run = execute("{install_dir}/target", tmp_path, tmp_path / "unused", timeout=0.1)
+
+    assert run["timeout"]
+    assert not run["crashed"]
+
+
+def test_crash_runner_captures_log_on_crash(tmp_path):
+    target = tmp_path / "target"
     target.write_text(
         '#!/bin/bash\n'
-        'id=$(cat "$1")\n'
-        'if [ "$id" = timeout ]; then sleep 10; fi\n'
         'echo "LAVALOG: 42: target.c:1" >&2\n'
         'kill -SEGV $$\n'
     )
     target.chmod(0o755)
-    answer = tmp_path / "answer"
-    answer.write_text("42")
-    run = execute("{install_dir}/target {input_file}", install, answer, .05)
-    assert run["timeout"]
-    assert not run["crashed"]
+
+    run = execute("{install_dir}/target", tmp_path, tmp_path / "unused")
+
+    assert run["crashed"]
+    assert not run["timeout"]
+    assert "LAVALOG: 42: target.c:1" in run["stderr"]
 
 
 def test_final_pair_verification_requires_public_crash_and_exact_internal_id(tmp_path):

@@ -8,7 +8,7 @@ from pathlib import Path
 from sqlalchemy.ext.associationproxy import association_proxy
 from sqlalchemy import ForeignKey, create_engine
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import declarative_base
 from sqlalchemy.ext.orderinglist import ordering_list
 from sqlalchemy.orm import joinedload, load_only, relationship, sessionmaker, composite, Mapped, mapped_column
 from sqlalchemy.sql.expression import func
