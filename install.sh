@@ -13,29 +13,25 @@ progress() {
   echo -e "\e[32m[lava_install]\e[0m \e[1m$1\e[0m"
 }
 
-# Dependencies are for a major version, but the filenames include minor versions
-# So take our major version, find the first match in dependencies directory and run with it.
-# This will give us "./panda/dependencies/ubuntu:20.04" where ubuntu:20.04_build.txt or 20.04_base.txt exists
-version=$(lsb_release -r | awk '{print $2}' | awk -F'.' '{print $1}')
 CAPSTONE_VERSION="5.0.5"
 CMAKE_INSTALL_PREFIX="${CMAKE_INSTALL_PREFIX:-/usr}"
 # SKIP_DEPS=1: skip apt/dpkg dependency installs (they need root); use once deps are installed.
 SKIP_DEPS="${SKIP_DEPS:-0}"
 
-# shellcheck disable=SC2086
-dep_base=$(find ./dependencies/ubuntu_${version}.* -print -quit | sed  -e "s/_build\.txt\|_base\.txt//")
-
 if [ "$SKIP_DEPS" != 1 ]; then
+  . /etc/os-release
+  dep_base="./dependencies/${ID:?Missing ID in /etc/os-release}_${VERSION_ID:?Missing VERSION_ID in /etc/os-release}"
+  for dependency_file in "${dep_base}_base.txt" "${dep_base}_build.txt"; do
+    if [ ! -f "$dependency_file" ]; then
+      echo "Missing dependency list for $ID $VERSION_ID: $dependency_file" >&2
+      exit 1
+    fi
+  done
+
   $SUDO apt-get -qq update
-  if [ -e "${dep_base}"_build.txt ] || [ -e "${dep_base}"_base.txt ]; then
-    echo "Found dependency file(s) at ${dep_base}*.txt"
-    # shellcheck disable=SC2046
-    # shellcheck disable=SC2086
-    DEBIAN_FRONTEND=noninteractive $SUDO apt-get -y install --no-install-recommends curl jq $(cat ${dep_base}*.txt | grep -o '^[^#]*')
-  else
-    echo "Unsupported Ubuntu version: $version. Create a list of build dependencies in ${dep_base}_{base,build}.txt and try again."
-    exit 1
-  fi
+  # shellcheck disable=SC2046
+  DEBIAN_FRONTEND=noninteractive $SUDO apt-get -y install --no-install-recommends curl jq \
+    $(grep -h -o '^[^#]*' "${dep_base}_base.txt" "${dep_base}_build.txt")
 
   # Check if capstone is installed
   if ! dpkg -l | grep -q libcapstone; then
@@ -48,13 +44,10 @@ if [ "$SKIP_DEPS" != 1 ]; then
   # Check if pandare is installed
   if ! dpkg -l | grep -q pandare; then
     echo "pandare is not installed. Installing now..."
-    ubuntu_version=$(. /etc/os-release && echo "$VERSION_ID")
-    # shellcheck disable=SC2086
-    curl -LJ -o /tmp/pandare_${ubuntu_version}.deb https://github.com/messlabnyu/panda/releases/latest/download/pandare_${ubuntu_version}.deb
-    # curl -LJ -o /tmp/pandare_${ubuntu_version}.deb https://github.com/panda-re/panda/releases/latest/download/pandare_${ubuntu_version}.deb
-    # shellcheck disable=SC2086
-    $SUDO apt-get -y install /tmp/pandare_${ubuntu_version}.deb
-    rm "/tmp/pandare_${ubuntu_version}.deb"
+    panda_package="pandare_${VERSION_ID}.deb"
+    curl -LJ -o "/tmp/$panda_package" "https://github.com/messlabnyu/panda/releases/latest/download/$panda_package"
+    $SUDO apt-get -y install "/tmp/$panda_package"
+    rm "/tmp/$panda_package"
   else
     echo "pandare is already installed."
   fi

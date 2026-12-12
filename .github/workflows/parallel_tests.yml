@@ -32,13 +32,13 @@ jobs:
       
       - name: Install compile dependencies
         run: |
-          version=$(lsb_release -rs)
-          dep_base=./dependencies/ubuntu_${version}_build.txt
+          . /etc/os-release
+          dep_base=./dependencies/${ID}_${VERSION_ID}_build.txt
           sudo apt-get -qq update
           if [ -f "${dep_base}" ]; then
             sudo apt-get -y install --no-install-recommends $(cat ${dep_base} | grep -o '^[^#]*')
           else
-            echo "Unsupported Ubuntu version: $version. Create a list of base/build dependencies and try again."
+            echo "Missing build dependencies for $ID $VERSION_ID at $dep_base."
             exit 1
           fi
 
