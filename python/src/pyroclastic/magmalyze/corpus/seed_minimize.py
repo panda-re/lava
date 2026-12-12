@@ -24,8 +24,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from time import perf_counter
 
-from ..utils.funcs import configure_project, make_and_install, unpack_tar
-from ..utils.vars import LavaPaths, get_project_env
+from ...utils.funcs import configure_project, make_and_install, unpack_tar
+from ...utils.vars import LavaPaths, get_project_env
 
 
 def sha256(path: Path) -> str:

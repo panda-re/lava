@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import unittest
 
-from pyroclastic.magmalyze import explore_demo as demo
+from pyroclastic.magmalyze.concolic import explore_demo as demo
 
 REPORTS = os.environ.get("LAVA_TEST_REPORTS", "test_reports")
 SEED = 7
@@ -157,7 +157,7 @@ class ConcolicExploration(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        from pyroclastic.magmalyze.angr_concolic_explore import explore
+        from pyroclastic.magmalyze.concolic.angr_concolic_explore import explore
         cls.explore = staticmethod(explore)
         cls.workdir = tempfile.mkdtemp(prefix="seeded_")
         cls.binary = demo.build_target("labyrinth", cls.workdir)
@@ -225,7 +225,7 @@ class ConcolicExploration(unittest.TestCase):
         (removing the preconstraints rebuilds its solver, which would drop it).
         """
         import angr
-        from pyroclastic.magmalyze import angr_concolic_explore as ace
+        from pyroclastic.magmalyze.concolic import angr_concolic_explore as ace
         p = angr.Project(self.binary, auto_load_libs=True, load_debug_info=True)
         state = ace.create_seeded_state(p, [self.binary, ace.SYMBOLIC_FS_PATH],
                                         _seed_file(self.workdir, 8), solver_timeout_ms=1234)
@@ -253,7 +253,7 @@ class ConcolicExploration(unittest.TestCase):
 
 SIGTERM_RUNNER = """
 import sys
-from pyroclastic.magmalyze.angr_concolic_explore import explore
+from pyroclastic.magmalyze.concolic.angr_concolic_explore import explore
 binary, seed_file, out = sys.argv[1:4]
 r = explore(binary, [binary, "{SYMBOLIC_FILE_PATH}"], [seed_file], strategy="klee",
             seed=7, max_flips_per_edge=None, seed_coverage_filter=False, output_dirs=(out,))

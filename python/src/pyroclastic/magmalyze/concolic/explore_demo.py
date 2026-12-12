@@ -45,8 +45,8 @@ def find_repo_root(start: Optional[str] = None) -> str:
     candidates = [here]
     while os.path.dirname(candidates[-1]) != candidates[-1]:
         candidates.append(os.path.dirname(candidates[-1]))
-    # python/src/pyroclastic/magmalyze/ -> the repo root
-    candidates.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "..")))
+    # python/src/pyroclastic/magmalyze/concolic/ -> the repo root
+    candidates.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "..")))
     for root in candidates:
         if os.path.isfile(os.path.join(root, "target_bins", "labyrinth.tar.gz")):
             return root
@@ -79,7 +79,7 @@ def zero_seed(name: str, workdir: str) -> str:
 
 
 def run(name: str, binary: str, seed_file: str, strategy: str, seed: int, max_steps: Optional[int] = None):
-    from pyroclastic.magmalyze.angr_concolic_explore import explore
+    from pyroclastic.magmalyze.concolic.angr_concolic_explore import explore
     # No flip limit and no seed filter: every input-dependent branch gets flipped, so the
     # search sees the target's whole tree, the cleanest comparison of the strategies themselves
     return explore(binary, [binary, "{SYMBOLIC_FILE_PATH}"], [seed_file], strategy=strategy, seed=seed,
