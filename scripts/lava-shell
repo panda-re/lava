@@ -4,7 +4,7 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: scripts/docker-shell.sh [OPTIONS] [COMMAND [ARG...]]
+Usage: lava-shell [OPTIONS] [COMMAND [ARG...]]
 
 Without COMMAND, open an interactive bash shell.
   --runtime NAME    docker (default), podman, apptainer, or singularity
@@ -15,11 +15,11 @@ Without COMMAND, open an interactive bash shell.
   --help            Show this help
 
 Examples:
-  scripts/docker-shell.sh
-  scripts/docker-shell.sh lava-init
-  scripts/docker-shell.sh --runtime podman --env-file .env lava-init
-  scripts/docker-shell.sh --network lava lava -ak toy
-  scripts/docker-shell.sh --runtime apptainer --image /scratch/lava.sif lava -tc toy
+  lava-shell
+  lava-shell lava-init
+  lava-shell --runtime podman --env-file .env lava-init
+  lava-shell --network lava lava -ak toy
+  lava-shell --runtime apptainer --image /scratch/lava.sif lava -tc toy
 
 The workspace must contain target_bins/ and target_configs/ for lava-init.
 Export POSTGRES_USER and POSTGRES_PASSWORD and set the database host/port in

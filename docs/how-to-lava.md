@@ -15,7 +15,7 @@ If not, you may want to modify it so it can be built with `make`.
 1. Make sure to configure and make for a 32-bit target.  You want
 any conditionally compiled src specific to 32-bit to be chosen.
 Easiest way to ensure this is to `configure` / `make` inside the
-lava32 docker container (enter container with `scripts/docker-shell.sh`)
+lava32 docker container (enter container with `lava-shell`)
 
 2. Obtain pre-processed versions of all the source required to compile
 your target. For now, this step must be done manually. You may simply be able
