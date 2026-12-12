@@ -23,13 +23,31 @@ from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from time import perf_counter
+from typing import TypedDict
 
-from ..utils.funcs import configure_project, make_and_install, unpack_tar
-from ..utils.vars import LavaPaths, get_project_env
+from ...utils.funcs import configure_project, make_and_install, unpack_tar
+from ...utils.vars import LavaPaths, get_project_env
+
+
+class SeedRecord(TypedDict):
+    """Metadata for one seed, with a path relative to its corpus directory."""
+
+    path: str
+    size_bytes: int
+    sha256: str
 
 
 def sha256(path: Path) -> str:
-    """Return the hexadecimal SHA-256 digest of a file."""
+    """
+    Calculate the SHA-256 hash of a file.
+    Args:
+        path: The path to the file.
+    Returns:
+        The hexadecimal SHA-256 digest of the file.
+    Raises:
+        FileNotFoundError: If the file does not exist.
+        IOError: If the file cannot be read.
+    """
     digest = hashlib.sha256()
     with path.open("rb") as file:
         for chunk in iter(lambda: file.read(1024 * 1024), b""):
@@ -37,8 +55,14 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def seed_inventory(directory: Path) -> list[dict]:
-    """List seed paths, sizes, and digests in path order, excluding AFL traces."""
+def seed_inventory(directory: Path) -> list[SeedRecord]:
+    """
+    List seed paths, sizes, and digests in path order, excluding AFL traces.
+    Args:
+        directory: The directory containing the seed files.
+    Returns:
+        A list of dictionaries, each containing the path, size, and SHA-256 digest of a seed file.
+    """
     return [
         {
             "path": path.relative_to(directory).as_posix(),
@@ -51,7 +75,15 @@ def seed_inventory(directory: Path) -> list[dict]:
 
 
 def require_tool(name: str) -> str:
-    """Find a tool on PATH while preserving the compiler wrapper's name."""
+    """
+    Find a tool on PATH while preserving the compiler wrapper's name.
+    Args:
+        name: The name of the tool to find.
+    Returns:
+        The absolute path to the tool.
+    Raises:
+        FileNotFoundError: If the tool is not found on PATH.
+    """
     path = shutil.which(name)
     if path is None:
         raise FileNotFoundError(f"{name} is missing from PATH. Install AFL++.")
@@ -60,20 +92,33 @@ def require_tool(name: str) -> str:
 
 
 def afl_package_version() -> str | None:
-    """Return the installed AFL++ Debian package version if available."""
+    """
+    Return the installed AFL++ Debian package version if available.
+    Args:
+        None.
+    Returns:
+        The version string of the installed AFL++ package, or None if not found.
+    """
     if shutil.which("dpkg-query"):
-        result = subprocess.run(
+        version_query = subprocess.run(
             ["dpkg-query", "-W", "-f=${Version}", "afl++"],
             capture_output=True,
             text=True,
         )
-        if result.returncode == 0:
-            return result.stdout.strip()
+        if version_query.returncode == 0:
+            return version_query.stdout.strip()
     return None
 
 
 def build_target(lava_paths: LavaPaths, build_root: Path) -> list[str]:
-    """Build a native AFL++ target and return its command with an @@ placeholder."""
+    """
+    Build a native AFL++ target and return its command with an @@ placeholder.
+    Args:
+        lava_paths: A class holding all paths in the LAVA project.
+        build_root: The root directory where the project will be built.
+    Returns:
+        A list of strings representing the command to run the AFL++ target with an @@ placeholder.
+    """
     # afl-cmin executes the target on the host, independently of the PANDA guest.
     build_env = get_project_env(str(lava_paths.llvm_path))
     build_env.update(CC=require_tool("afl-clang-fast"), CXX=require_tool("afl-clang-fast++"))
@@ -81,20 +126,28 @@ def build_target(lava_paths: LavaPaths, build_root: Path) -> list[str]:
     lava_paths.config["config_dir"] = str(lava_paths.config_dir)
 
     unpack_tar(lava_paths, main_directory=str(build_root))
-    source = str(build_root / lava_paths.tar_source_root)
-    install_dir = configure_project(lava_paths, main_directory=source, environment="afl_cmin")
-    make_and_install(lava_paths, main_directory=source, environment="afl_cmin")
+    source_dir = str(build_root / lava_paths.tar_source_root)
+    install_dir = configure_project(lava_paths, main_directory=source_dir, environment="afl_cmin")
+    make_and_install(lava_paths, main_directory=source_dir, environment="afl_cmin")
     return [
-        arg.format(install_dir=install_dir, input_file="@@")
-        for arg in shlex.split(lava_paths.config["command"])
+        command_argument.format(install_dir=install_dir, input_file="@@")
+        for command_argument in shlex.split(lava_paths.config["command"])
     ]
 
 
 def minimize_corpus(seeds: Path, output: Path, target_command: list[str]) -> Path:
-    """Run afl-cmin on staged copies and publish the selected corpus and manifest."""
-    cmin = require_tool("afl-cmin")
-    target = shutil.which(target_command[0])
-    if target is None:
+    """
+    Run afl-cmin on staged copies and publish the selected corpus and manifest.
+    Args:
+        seeds: The directory containing the original seed files.
+        output: The directory where the minimized seeds will be stored.
+        target_command: The command to run the AFL++ target with an @@ placeholder.
+    Returns:
+        The path to the output directory containing the minimized seeds.
+    """
+    afl_cmin_path = require_tool("afl-cmin")
+    target_executable = shutil.which(target_command[0])
+    if target_executable is None:
         raise FileNotFoundError(f"Target is missing or not executable: {target_command[0]}")
 
     manifest_path = output.with_name(f"{output.name}.manifest.json")
@@ -102,8 +155,8 @@ def minimize_corpus(seeds: Path, output: Path, target_command: list[str]) -> Pat
         raise FileExistsError(f"Move the previous results at {output} and {manifest_path} before rerunning.")
 
     input_seeds = seed_inventory(seeds)
-    candidates = [seed for seed in input_seeds if seed["size_bytes"]]
-    if not candidates:
+    nonempty_seeds = [seed for seed in input_seeds if seed["size_bytes"]]
+    if not nonempty_seeds:
         raise ValueError(f"No nonempty seeds in {seeds}")
 
     with TemporaryDirectory(prefix=".seed-min-", dir=output.parent) as temporary_dir:
@@ -113,47 +166,47 @@ def minimize_corpus(seeds: Path, output: Path, target_command: list[str]) -> Pat
         staged_inputs.mkdir()
         # Some afl-cmin versions write into the input directory and identify
         # seeds by basename. Stage copies with unique names and restore paths.
-        staged_seeds = {
-            f"seed-{index:08d}": seed for index, seed in enumerate(candidates)
+        seeds_by_staged_name = {
+            f"seed-{index:08d}": seed for index, seed in enumerate(nonempty_seeds)
         }
-        for name, seed in staged_seeds.items():
-            shutil.copyfile(seeds / seed["path"], staged_inputs / name)
+        for staged_name, seed in seeds_by_staged_name.items():
+            shutil.copyfile(seeds / seed["path"], staged_inputs / staged_name)
 
-        command = [
-            cmin, "-i", staged_inputs.name, "-o", staged_output.name, "--",
-            os.path.abspath(target), *target_command[1:],
+        minimize_command = [
+            afl_cmin_path, "-i", staged_inputs.name, "-o", staged_output.name, "--",
+            os.path.abspath(target_executable), *target_command[1:],
         ]
-        started = perf_counter()
-        subprocess.run(command, cwd=work_dir, check=True)
-        elapsed_seconds = perf_counter() - started
+        start_time = perf_counter()
+        subprocess.run(minimize_command, cwd=work_dir, check=True)
+        elapsed_seconds = perf_counter() - start_time
 
-        selected = seed_inventory(staged_output)
-        if not selected:
+        selected_seeds = seed_inventory(staged_output)
+        if not selected_seeds:
             raise RuntimeError("afl-cmin selected no seeds")
 
-        result_dir = work_dir / "restored"
-        result_dir.mkdir()
-        selected_paths = set()
-        for seed in selected:
-            original = staged_seeds.get(seed["path"])
-            if original is None or original["sha256"] != seed["sha256"]:
+        restored_seed_dir = work_dir / "restored"
+        restored_seed_dir.mkdir()
+        selected_paths: set[str] = set()
+        for seed in selected_seeds:
+            original_seed = seeds_by_staged_name.get(seed["path"])
+            if original_seed is None or original_seed["sha256"] != seed["sha256"]:
                 raise RuntimeError(f"Unexpected afl-cmin output: {seed['path']}")
-            destination = result_dir / original["path"]
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            (staged_output / seed["path"]).rename(destination)
-            selected_paths.add(original["path"])
+            restored_path = restored_seed_dir / original_seed["path"]
+            restored_path.parent.mkdir(parents=True, exist_ok=True)
+            (staged_output / seed["path"]).rename(restored_path)
+            selected_paths.add(original_seed["path"])
 
         manifest = {
-            "command": command,
+            "command": minimize_command,
             "working_directory": str(work_dir),
             "input_directory": str(seeds),
             "output_directory": str(output),
             "aflplusplus_deb_version": afl_package_version(),
-            "afl_cmin_sha256": sha256(Path(cmin)),
+            "afl_cmin_sha256": sha256(Path(afl_cmin_path)),
             "afl_environment": {
                 key: value for key, value in os.environ.items() if key.startswith("AFL_")
             },
-            "target_sha256": sha256(Path(target)),
+            "target_sha256": sha256(Path(target_executable)),
             "elapsed_seconds": elapsed_seconds,
             "input_seeds": input_seeds,
             "selected_seeds": [seed for seed in input_seeds if seed["path"] in selected_paths],
@@ -166,7 +219,7 @@ def minimize_corpus(seeds: Path, output: Path, target_command: list[str]) -> Pat
         # exclusively if two minimizations finish at the same time.
         manifest_path.hardlink_to(staged_manifest)
         try:
-            result_dir.rename(output)
+            restored_seed_dir.rename(output)
         except OSError:
             manifest_path.unlink()
             raise
@@ -174,8 +227,14 @@ def minimize_corpus(seeds: Path, output: Path, target_command: list[str]) -> Pat
     return output
 
 
-def main():
-    """Build and minimize the LAVA project selected on the command line."""
+def main() -> None:
+    """
+    Build and minimize the LAVA project selected on the command line.
+    Args:
+        None.
+    Returns:
+        None.
+    """
     parser = argparse.ArgumentParser(description="Minimize a LAVA project's inputs with AFL++ coverage.")
     parser.add_argument("--project", "-p", required=True, dest="project_name", help="LAVA project name")
     parser.add_argument(

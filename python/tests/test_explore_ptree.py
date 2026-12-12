@@ -7,7 +7,7 @@ import math
 import random
 import unittest
 
-from pyroclastic.magmalyze.ptree import PTree
+from pyroclastic.magmalyze.concolic.ptree import PTree
 
 DRAWS = 20000
 

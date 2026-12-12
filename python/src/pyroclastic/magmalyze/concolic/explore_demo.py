@@ -37,16 +37,22 @@ COLORS = {"klee": "#10b981", "dfs": "#3b82f6", "uniform": "#f59e0b"}
 
 def find_repo_root(start: Optional[str] = None) -> str:
     """
-    The LAVA checkout holding target_bins/labyrinth.tar.gz: the current directory or one of
-    its parents (like `lava` finding host.json), else the source tree this module lives in
-    (an editable install).
+    The LAVA checkout holding target_bins/labyrinth.tar.gz: the current directory 
+    or one of its parents (like `lava` finding host.json), else the source tree 
+    this module lives in (an editable install).
+    Args:
+        start: The directory to start searching from (default: current working directory).
+    Returns:
+        The absolute path to the LAVA checkout root.
+    Raises:
+        FileNotFoundError: If the LAVA checkout root cannot be found.
     """
     here = os.path.abspath(start or os.getcwd())
     candidates = [here]
     while os.path.dirname(candidates[-1]) != candidates[-1]:
         candidates.append(os.path.dirname(candidates[-1]))
-    # python/src/pyroclastic/magmalyze/ -> the repo root
-    candidates.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "..")))
+    # python/src/pyroclastic/magmalyze/concolic/ -> the repo root
+    candidates.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "..")))
     for root in candidates:
         if os.path.isfile(os.path.join(root, "target_bins", "labyrinth.tar.gz")):
             return root
@@ -58,6 +64,13 @@ def build_target(name: str, workdir: str, cc: str = "cc", repo_root: Optional[st
     Compile <name>.c from target_bins/<name>.tar.gz into workdir and return the binary path.
     The tarball, not the unpacked target_bins/<name>/, is what git tracks (/target_bins/* is
     gitignored), so this is what a fresh CI checkout has.
+    Args:
+        name: The target name (labyrinth or labyrinth_lopsided).
+        workdir: The working directory to write the binary.
+        cc: The C compiler to use.
+        repo_root: The LAVA checkout root (default: found from the cwd).
+    Returns:
+        The path to the compiled binary.
     """
     repo_root = repo_root or find_repo_root()
     with tarfile.open(os.path.join(repo_root, "target_bins", f"{name}.tar.gz")) as tar:
@@ -71,7 +84,15 @@ def build_target(name: str, workdir: str, cc: str = "cc", repo_root: Optional[st
 
 
 def zero_seed(name: str, workdir: str) -> str:
-    """The starting input. Any bytes work (flips reach every path); all zeros is simplest."""
+    """
+    The starting input. Any bytes work (flips reach every path); 
+    all zeros is simplest.
+    Args:
+        name: The target name (labyrinth or labyrinth_lopsided).
+        workdir: The working directory to write the seed file.
+    Returns:
+        The path to the seed file.
+    """
     path = os.path.join(workdir, f"{name}_seed.bin")
     with open(path, "wb") as f:
         f.write(bytes(TARGETS[name]))
@@ -79,7 +100,20 @@ def zero_seed(name: str, workdir: str) -> str:
 
 
 def run(name: str, binary: str, seed_file: str, strategy: str, seed: int, max_steps: Optional[int] = None):
-    from pyroclastic.magmalyze.angr_concolic_explore import explore
+    from pyroclastic.magmalyze.concolic.angr_concolic_explore import explore
+    """
+    Run the target with the given strategy and return the exploration result.
+    Args:
+        name: The target name (labyrinth or labyrinth_lopsided).
+        binary: The path to the compiled binary.
+        seed_file: The path to the seed file.
+        strategy: The exploration strategy (klee, dfs, or uniform).
+        seed: The random seed for the exploration.
+        max_steps: The maximum number of exploration steps (default: None, meaning no limit).
+    Returns:
+        The exploration result from `explore()`.
+    """
+    
     # No flip limit and no seed filter: every input-dependent branch gets flipped, so the
     # search sees the target's whole tree, the cleanest comparison of the strategies themselves
     return explore(binary, [binary, "{SYMBOLIC_FILE_PATH}"], [seed_file], strategy=strategy, seed=seed,
@@ -89,13 +123,19 @@ def run(name: str, binary: str, seed_file: str, strategy: str, seed: int, max_st
 # --- Metrics (the numbers CI asserts on) --------------------------------------------
 
 def lr_paths(result) -> list[str]:
-    """Completed labyrinth paths as L/R strings, in completion order."""
-    out = []
-    for gen in result.completed:
-        line = gen.stdout.decode("utf-8", errors="replace").splitlines()
-        if line and line[0] and set(line[0]) <= {"L", "R"}:
-            out.append(line[0])
-    return out
+    """
+    Completed labyrinth paths as L/R strings, in completion order.
+    Args:
+        result: The exploration result from `run()`.
+    Returns:
+        A list of completed paths as strings of 'L' and 'R'.
+    """
+    completed_paths: list[str] = []
+    for generated_input in result.completed:
+        stdout_lines = generated_input.stdout.decode("utf-8", errors="replace").splitlines()
+        if stdout_lines and stdout_lines[0] and set(stdout_lines[0]) <= {"L", "R"}:
+            completed_paths.append(stdout_lines[0])
+    return completed_paths
 
 
 def first_decision_runs(paths: list[str]) -> int:
@@ -103,6 +143,10 @@ def first_decision_runs(paths: list[str]) -> int:
     How many runs of equal first decisions in completion order. DFS finishes one side of
     the first fork before the other, so it has at most 2. A random order of n paths
     averages about n/2.
+    Args:
+        paths: A list of completed paths.
+    Returns:
+        The number of runs of equal first decisions in completion order.
     """
     if not paths:
         return 0
@@ -115,6 +159,10 @@ def mean_common_prefix(paths: list[str]) -> float:
     share most of their decisions (about depth-2); two random paths share about 1.
     Unlike rank correlation, this doesn't care which child of a fork is tried first, and
     angr's DFS tries them in random order.
+    Args:
+        paths: A list of completed paths.
+    Returns:
+        The mean length of the shared prefix between consecutive completed paths.
     """
     if len(paths) < 2:
         return 0.0
@@ -129,10 +177,17 @@ def mean_common_prefix(paths: list[str]) -> float:
 
 def _shallow_side(result) -> tuple[Optional[int], int, Optional[int]]:
     """
-    labyrinth_lopsided's shallow side: (its label at the first fork, the step the
-    measurement window ends, the step its path finished or None). The path is
-    (seed, first fork, ...), so the first fork's label is path[1]. If the shallow path
-    never finished, it's the first-fork label no deep completion used.
+    labyrinth_lopsided's shallow side: (its label at the first fork, 
+    the step the measurement window ends, the step its path finished or None). 
+    The path is (seed, first fork, ...), so the first fork's label is path[1]. 
+    If the shallow path never finished, it's the first-fork label no deep 
+    completion used.
+    Args:
+        result: The exploration result from `run()`.
+    Returns:
+        label: The label of the shallow side at the first fork (0 or 1),
+        end: The step at which the shallow side finished (or the last step if it never did),
+        done: The step at which the shallow path finished (or None if it never did).
     """
     shallow_done = [g for g in result.completed if g.stdout.startswith(b"S")]
     if shallow_done:
@@ -143,18 +198,28 @@ def _shallow_side(result) -> tuple[Optional[int], int, Optional[int]]:
 
 
 def shallow_share_curve(result) -> tuple[list[int], list[float]]:
-    """Cumulative shallow-side share after each selection, until the shallow path finishes."""
-    label, end, _ = _shallow_side(result)
-    xs, ys, hits = [], [], 0
-    if label is None:
-        return xs, ys
-    for step, p in result.selections:
-        if len(p) < 2 or step >= end:
+    """
+    Cumulative shallow-side share after each selection, 
+    until the shallow path finishes.
+    Args:
+        result: The exploration result from `run()`.
+    Returns:
+        selection_steps: The steps at which selections were made.
+        shallow_shares: The cumulative share of selections that went to the shallow side.
+    """
+    shallow_label, window_end, _ = _shallow_side(result)
+    selection_steps: list[int] = []
+    shallow_shares: list[float] = []
+    shallow_selection_count = 0
+    if shallow_label is None:
+        return selection_steps, shallow_shares
+    for step, branch_path in result.selections:
+        if len(branch_path) < 2 or step >= window_end:
             continue
-        hits += p[1] == label
-        xs.append(step)
-        ys.append(hits / len(xs))
-    return xs, ys
+        shallow_selection_count += branch_path[1] == shallow_label
+        selection_steps.append(step)
+        shallow_shares.append(shallow_selection_count / len(selection_steps))
+    return selection_steps, shallow_shares
 
 
 def lopsided_shallow_share(result) -> tuple[float, int, Optional[int]]:
@@ -162,18 +227,29 @@ def lopsided_shallow_share(result) -> tuple[float, int, Optional[int]]:
     For labyrinth_lopsided: the share of selections that went to the shallow side of the
     first fork while that side was still alive, how many selections that covers, and the
     step at which the shallow path finished (None if it never did).
+    Args:
+        result: The exploration result from `run()`.
     """
-    _, _, done = _shallow_side(result)
-    _, ys = shallow_share_curve(result)
-    if not ys:
-        return float("nan"), 0, done
-    return ys[-1], len(ys), done
+    _, _, completion_step = _shallow_side(result)
+    _, shallow_shares = shallow_share_curve(result)
+    if not shallow_shares:
+        return float("nan"), 0, completion_step
+    return shallow_shares[-1], len(shallow_shares), completion_step
 
 
 # --- Text output -----------------------------------------------------------------
 
 def ascii_barcode(paths: list[str], rows: int = 32) -> str:
-    """The first `rows` completed paths, one per line: '#' = R, '.' = L."""
+    """
+    The first `rows` completed paths, one per line: '#' = R, '.' = L.
+    
+    Args:
+        paths: A list of completed paths.
+        rows: The number of rows to display.
+
+    Returns:
+        A string representing the ASCII barcode.
+    """
     lines = [f"{i:4d}  {p.replace('R', '#').replace('L', '.')}" for i, p in enumerate(paths[:rows])]
     return "\n".join(lines)
 
@@ -181,7 +257,15 @@ def ascii_barcode(paths: list[str], rows: int = 32) -> str:
 # --- Figures ---------------------------------------------------------------------
 
 def plot_labyrinth(results: dict, out_png: str, show: bool = False) -> bool:
-    """Panel A: L/R barcode per strategy. Panel B: when each of the 256 leaves finished."""
+    """
+    Plot the labyrinth results.
+    Panel A: L/R barcode per strategy. 
+    Panel B: when each of the 256 leaves finished.
+    Args:
+        results: A dictionary mapping strategy names to their exploration results.
+        out_png: The path where the output PNG file will be saved.
+        show: If True, display the plot in a window; if False, save it without displaying.
+    """
     try:
         import matplotlib
         if not show:
@@ -226,7 +310,14 @@ def plot_labyrinth(results: dict, out_png: str, show: bool = False) -> bool:
 
 
 def plot_lopsided(results: dict, out_png: str, show: bool = False) -> bool:
-    """Cumulative share of selections on the shallow side, until the shallow path finishes."""
+    """
+    Plot the cumulative share of selections on the shallow side,
+    until the shallow path finishes.
+    Args:
+        results: A dictionary mapping strategy names to their exploration results.
+        out_png: The path where the output PNG file will be saved.
+        show: If True, display the plot in a window; if False, save it without displaying.
+    """
     try:
         import matplotlib
         if not show:
@@ -237,10 +328,10 @@ def plot_lopsided(results: dict, out_png: str, show: bool = False) -> bool:
 
     fig, ax = plt.subplots(figsize=(8, 4.5))
     for strategy, result in results.items():
-        xs, ys = shallow_share_curve(result)
+        selection_steps, shallow_shares = shallow_share_curve(result)
         share, window, done = lopsided_shallow_share(result)
         label = f"{strategy}: share={share:.2f}, shallow path " + (f"done at step {done}" if done else "never finished")
-        ax.plot(xs, ys, color=COLORS.get(strategy), label=label)
+        ax.plot(selection_steps, shallow_shares, color=COLORS.get(strategy), label=label)
     ax.axhline(0.5, color="grey", linestyle="--", linewidth=0.8)
     ax.set_ylim(-0.02, 1.02)
     ax.set_xlabel("step")
