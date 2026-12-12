@@ -21,3 +21,18 @@ libprotobuf-c-dev
 
 # Required for HTTPS download of capstone during build
 ca-certificates
+
+# Extra build dependencies for FuzzBench targets, beyond the LAVA toolchain.
+# libpng and libxml2 use Autotools. libxml2 also checks for pkg.m4.
+autoconf
+automake
+libtool
+pkg-config
+
+# SQLite generates sources with tclsh. OpenSSL configures with Perl.
+tcl
+perl
+
+# libpng and SQLite link zlib. libxml2 links both libraries statically.
+zlib1g-dev
+liblzma-dev
