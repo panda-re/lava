@@ -1,13 +1,98 @@
-"""
-KLEE random-path in angr on two tiny targets. Needs angr and a
-C compiler; skipped without either, or with LAVA_SKIP_ANGR_TESTS=1.
+r"""
+How KLEE random-path, DFS and uniform selection explore two tiny C programs.
 
-Every run uses a fixed seed and a step budget (not a wall-clock timeout), so results are
-deterministic. Thresholds sit several standard deviations from the expected values; see the
-comments. When matplotlib is installed, the same runs are also drawn to
-$LAVA_TEST_REPORTS (default: test_reports/), which CI uploads as an artifact.
+labyrinth (explore_labyrinth.png)
+---------------------------------
+Each of eight input bytes chooses L (below 128) or R (128 and above).
+Read from the root down. Three decisions are shown here. The real tree
+has eight levels of decisions and 2**8 = 256 possible paths.
 
-To look at the pictures yourself: magmalyze-demo
+                         root
+                     /          \
+                   L              R
+                 /   \          /   \
+               LL     LR      RL     RR
+              /  \   /  \    /  \   /  \
+            LLL LLR LRL LRR RLL RLR RRL RRR
+
+The top plots turn each completed path into one row. Read across for
+decisions (white = L, black = R) and down for completion order.
+Here are two possible orders for the same eight leaves above.
+
+             DFS       KLEE random-path
+             RRR             LRL
+             RRL             RRR
+             RLR             LLL
+             RLL             RLL
+             LRR             LRR
+             LRL             RRL
+             LLR             LLR
+             LLL             RLR
+
+DFS finishes a subtree before leaving it. In the example above,
+the first column stays the same for four rows, the second for two,
+and the third changes every row.
+That's the staircase in the DFS barcode. KLEE walks from the root again
+at each selection, choosing randomly between live children. Consecutive
+finishes can come from opposite sides, so the barcode looks scrambled.
+
+What changes with the random seed? These tests and magmalyze-demo use
+seed 7 by default, so the same setup should reproduce the same plots.
+Try magmalyze-demo --seed 3. Our DFS randomizes which child goes first
+at each fork. The black and white blocks can swap places, but the
+staircase remains because DFS still finishes each subtree together.
+KLEE random-path can reshuffle the completion order across subtrees.
+
+In the lower plots each square represents one possible path. Color gives
+its completion order. White squares are unfinished when the run stops.
+Here KLEE runs to exhaustion and DFS gets a 2,000-step budget.
+
+labyrinth_lopsided (explore_labyrinth_lopsided.png)
+---------------------------------------------------
+The first of nine bytes chooses between two very different workloads.
+
+                            byte 0
+                      < 128 /    \ >= 128
+                           /      \
+                  bytes 1 through 8    one state
+                        /  \              |
+                       L    R        200 loop iterations
+                      / \  / \            |
+                     ...  ...         prints S and a sum
+                  256 paths             1 path
+
+"Shallow" counts forks. The loop takes many steps but never forks again.
+That keeps it alive while the other side accumulates live states.
+
+Suppose the branching side has 31 live states and the loop has one.
+What is the chance that the loop gets the next step?
+
+    KLEE random-path    1/2   = 50%      choose a side at the root
+    Uniform             1/32  =  3.125%  choose one of 32 live states
+
+Neither strategy considers how close a state is to finishing. While both
+sides are live, KLEE keeps giving the loop half the chances at the root.
+Under uniform selection, every new live state dilutes the loop's share.
+The plot tracks the cumulative fraction of selections given to the loop
+until it finishes or the step budget runs out.
+
+The starvation test asks how often the loop gets another turn after the
+first fork. Both strategies can reach the >= 128 side. KLEE gives it a
+50% chance per selection while both sides are live, with no guarantee
+of finishing by a particular step. Uniform can finish it too. With seed
+7 in the example plot, KLEE finished the loop at step 486 and uniform
+had yet to finish it when the 1,500-step budget ran out.
+
+Running the tests
+-----------------
+The exploration tests need angr and a C compiler. They skip if either is
+missing or LAVA_SKIP_ANGR_TESTS=1. The comparisons use a fixed seed and
+step counts so machine speed doesn't decide the outcome. See the tests
+for the reasoning behind the thresholds.
+
+With matplotlib installed, the tests save plots to $LAVA_TEST_REPORTS
+(default test_reports/), which CI uploads as an artifact.
+To draw the plots yourself, run magmalyze-demo.
 """
 import os
 import shutil

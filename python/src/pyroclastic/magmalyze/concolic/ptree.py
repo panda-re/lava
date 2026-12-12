@@ -11,13 +11,15 @@ hand-built trees. A "state" here is any object; the angr exploration technique s
 SimStates in it.
 """
 import random
-from typing import Any, Optional
+from typing import Any, Optional, TypeAlias
+
+BranchPath: TypeAlias = tuple[int, ...]  # Seed index followed by child labels.
 
 
 class PTreeNode:
     __slots__ = ("parent", "children", "state", "path", "created")
 
-    def __init__(self, parent: Optional["PTreeNode"], path: tuple, state: Any = None, created: int = 0):
+    def __init__(self, parent: Optional["PTreeNode"], path: BranchPath, state: Any = None, created: int = 0):
         self.parent = parent
         self.children: list["PTreeNode"] = []
         self.state = state
@@ -73,18 +75,39 @@ class PTree:
             self._leaf_pos[id(last)] = pos
 
     def add_root(self, state: Any) -> PTreeNode:
+        """
+        Add a new root leaf (a new seed input). The root is virtual, so the new leaf's path
+        is (0,), (1,), etc. The caller can use the path to label the seed input, e.g. by writing it to a file.
+        Args:
+            state: The initial state for the new root leaf.
+        Returns:
+            The new root leaf.
+        """
         return self._new_leaf(self.root, len(self.root.children), state)
 
     def advance(self, leaf: PTreeNode, state: Any):
-        """The leaf's state took a step without forking."""
+        """
+        The leaf's state took a step without forking.
+        Args:
+            leaf: The leaf node to advance.
+            state: The new state after the step.
+        Returns:
+            None.
+        """
         leaf.state = state
 
-    def fork(self, leaf: PTreeNode, states: list, order_rng: Optional[random.Random] = None) -> list[PTreeNode]:
+    def fork(self, leaf: PTreeNode, states: list[Any], order_rng: Optional[random.Random] = None) -> list[PTreeNode]:
         """
         The leaf's state forked into len(states) >= 2 successors; it becomes an internal node.
         A k-way fork gives each child 1/k (KLEE forks two ways at a time; angr can return k>2).
         order_rng shuffles creation order only, i.e. which child DFS tries first. Labels stay
         the successors' original indices.
+        Args:
+            leaf: The leaf node to fork.
+            states: A list of new states for the forked children.
+            order_rng: An optional random number generator to shuffle the order of the children.
+        Returns:
+            A list of new leaf nodes corresponding to the forked states.
         """
         assert len(states) >= 2, "a fork needs at least two successors"
         self._drop_leaf(leaf)
@@ -95,7 +118,14 @@ class PTree:
         return [self._new_leaf(leaf, label, state) for label, state in labelled]
 
     def kill(self, leaf: PTreeNode):
-        """The leaf's state terminated. Prune it, and every ancestor left with no children."""
+        """
+        The leaf's state terminated. 
+        Prune it, and every ancestor left with no children.
+        Args:
+            leaf: The leaf node to kill.
+        Returns:
+            None.
+        """
         self._drop_leaf(leaf)
         leaf.state = None
         node = leaf
@@ -106,7 +136,13 @@ class PTree:
     # --- Selection strategies -------------------------------------------------------
 
     def select_random_path(self, rng: random.Random) -> Optional[PTreeNode]:
-        """KLEE random-path: walk from the root, uniform choice at each node."""
+        """
+        KLEE random-path: walk from the root, uniform choice at each node.
+        Args:
+            rng: A random number generator to use for selection.
+        Returns:
+            A randomly selected leaf node, or None if there are no leaves.
+        """
         node = self.root
         if not node.children:
             return None
@@ -115,17 +151,36 @@ class PTree:
         return node
 
     def select_uniform(self, rng: random.Random) -> Optional[PTreeNode]:
-        """Uniform over live states. Random, but NOT KLEE: it starves the less-forked side."""
+        """
+        Uniform over live states. 
+        Random, but NOT KLEE: it starves the less-forked side.
+        Args:
+            rng: A random number generator to use for selection.
+        Returns:
+            A randomly selected leaf node, or None if there are no leaves.
+        """
         return rng.choice(self._leaves) if self._leaves else None
 
     def select_dfs(self) -> Optional[PTreeNode]:
-        """Depth-first: always the newest live leaf, which backtracks when a path dies."""
+        """
+        Depth-first: always the newest live leaf, which backtracks when a path dies.
+        Args:
+            None.
+        Returns:
+            The newest leaf node, or None if there are no leaves.
+        """
         if not self._by_created:
             return None
         return self._by_created[next(reversed(self._by_created))]
 
     def oldest_leaf(self) -> Optional[PTreeNode]:
-        """The live leaf created first; what a memory cap drops."""
+        """
+        The live leaf created first; what a memory cap drops.
+        Args:
+            None.
+        Returns:
+            The oldest leaf node, or None if there are no leaves.
+        """
         if not self._by_created:
             return None
         return self._by_created[next(iter(self._by_created))]

@@ -1,3 +1,10 @@
+"""
+This module provides functionality to calculate code coverage for a given LAVA project using LLVM's coverage tools.
+It assumes that the project has been compiled with coverage instrumentation and that the necessary LLVM tools are available
+in the system's PATH. The coverage is calculated by executing the instrumented binary with all provided inputs,
+collecting the coverage data, and generating a report. The overall line coverage percentage is extracted from
+the report and returned.
+"""
 import os
 import sys
 import argparse
@@ -6,15 +13,18 @@ import shutil
 import shlex
 import re
 import subprocess
-from angr.exploration_techniques import DFS
 from ...utils.vars import LavaPaths
 from ...utils.funcs import unpack_tar, configure_project, make_and_install
 
 
-def setup(lava_path: LavaPaths):
+def setup(lava_path: LavaPaths) -> None:
     """
     Copy the inputs folder from the config_dir into the `target_generation`/<project> folder.
     We use this so when we generate new inputs, it is in target_generation/<project>/inputs folder
+    Args:
+        lava_path: a Class holding all paths in the LAVA project
+    Returns:
+        None.
     """
     # 1. Setup Directories
     if not lava_path.generate_project_root_directory.exists():
@@ -27,12 +37,14 @@ def setup(lava_path: LavaPaths):
     os.chdir(lava_path.generate_project_root_unpacked_tar_directory)
 
 
-def compile(lava_path: LavaPaths, coverage: bool = False):
+def compile(lava_path: LavaPaths, coverage: bool = False) -> None:
     """
     Compiles the project using `make` and installs it.
     Args:
         lava_path: a Class holding all paths in the LAVA project
         coverage: if True, use coverage environment variables for compilation.
+    Returns:
+        None.
     """
     if coverage:
         lava_path.generate_executable_install_dir = configure_project(lava_path, environment='llvm_cov', main_directory=str(lava_path.generate_project_root_unpacked_tar_directory))
@@ -51,13 +63,10 @@ def compile(lava_path: LavaPaths, coverage: bool = False):
 
 def get_coverage(lava_path: LavaPaths) -> float:
     """
-    Calculates code coverage using GCC's GCOV/LCOV profiling tools.
+    Build with LLVM coverage instrumentation and summarize the input corpus with llvm-cov.
 
-    This function assumes:
-    1. The C source code for the binary was compiled with GCC's coverage flags
-        (e.g., `gcc -g --coverage -fprofile-arcs -ftest-coverage your_program.c -o your_program`).
-    2. 'Lcov' and 'genhtml' tools are installed and available in your system's PATH.
-
+    Args:
+        lava_path: a Class holding all paths in the LAVA project
     Returns:
         float: The calculated overall line coverage percentage, or -1.0 if calculation fails.
     """
@@ -66,58 +75,57 @@ def get_coverage(lava_path: LavaPaths) -> float:
 
     # Modern LLVM coverage uses environment variables to define output paths
     # We'll collect all raw profiles in a temporary folder
-    profraw_dir = os.path.join(lava_path.generate_project_root_directory, "profraw")
-    if os.path.exists(profraw_dir):
-        shutil.rmtree(profraw_dir)
-    os.makedirs(profraw_dir)
+    raw_profile_dir = os.path.join(lava_path.generate_project_root_directory, "profraw")
+    if os.path.exists(raw_profile_dir):
+        shutil.rmtree(raw_profile_dir)
+    os.makedirs(raw_profile_dir)
 
     # Set the pattern for raw profile output
-    # %p = pid, %m = binary signature. This ensures multi-run data is preserved.
-    env = os.environ.copy()
-    env["LLVM_PROFILE_FILE"] = os.path.join(profraw_dir, "data-%p.profraw")
+    # %p expands to the process ID for each run.
+    profile_env = os.environ.copy()
+    profile_env["LLVM_PROFILE_FILE"] = os.path.join(raw_profile_dir, "data-%p.profraw")
 
-    # --- Step 1: Execute binary with all inputs to generate .gcda files ---
-    for filename in os.listdir(lava_path.generate_directory_inputs_path):
-        filepath = os.path.join(lava_path.generate_directory_inputs_path, filename)
-        if os.path.isfile(filepath):
+    # --- Step 1: Execute binary with all inputs to generate .profraw files ---
+    for input_filename in os.listdir(lava_path.generate_directory_inputs_path):
+        input_path = os.path.join(lava_path.generate_directory_inputs_path, input_filename)
+        if os.path.isfile(input_path):
             # Using the compiled binary from the installation path
-            full_command = lava_path.config['command'].format(
+            target_command = lava_path.config['command'].format(
                 install_dir=shlex.quote(str(lava_path.generate_executable_install_dir)),
-                input_file=shlex.quote(filepath)
+                input_file=shlex.quote(input_path)
             ).strip()
 
-            print(f"    - Running {full_command}")
+            print(f"    - Running {target_command}")
             try:
-                subprocess.run(full_command.split(),
+                subprocess.run(target_command.split(),
                                 cwd=lava_path.generate_project_root_directory,
-                                env=env,
+                                env=profile_env,
                                 capture_output=True, text=True, check=False)
-            except Exception as e:
-                print(f"[-] Error running coverage execution: {e}")
+            except Exception as error:
+                print(f"[-] Error running coverage execution: {error}")
 
     # --- Step 2: Merge raw profiles using llvm-profdata ---
-    # lcov/gcov is no longer needed. We use LLVM's internal tools.
-    profdata_tool = os.path.join(lava_path.config['llvm-dir'], "bin", "llvm-profdata")
-    cov_tool = os.path.join(lava_path.config['llvm-dir'], "bin", "llvm-cov")
-    indexed_profdata = os.path.join(lava_path.generate_project_root_directory, "coverage.profdata")
+    llvm_profdata_path = os.path.join(lava_path.config['llvm-dir'], "bin", "llvm-profdata")
+    llvm_cov_path = os.path.join(lava_path.config['llvm-dir'], "bin", "llvm-cov")
+    merged_profile_path = os.path.join(lava_path.generate_project_root_directory, "coverage.profdata")
 
-    print(f"[*] Merging profraw files into {indexed_profdata}...")
+    print(f"[*] Merging profraw files into {merged_profile_path}...")
     try:
         # Note: globbing *.profraw needs a shell or manual expansion
         import glob
-        raw_files = glob.glob(os.path.join(profraw_dir, "*.profraw"))
+        raw_profile_paths = glob.glob(os.path.join(raw_profile_dir, "*.profraw"))
 
-        if not raw_files:
+        if not raw_profile_paths:
             print("[-] Error: No .profraw files were generated. Did the binary run correctly?")
             return -1.0
 
         # Construct command list: [tool, merge, -sparse, file1, file2, ..., -o, output]
-        merge_cmd = [profdata_tool, "merge", "-sparse"] + raw_files + ["-o", indexed_profdata]
+        merge_profiles_command = [llvm_profdata_path, "merge", "-sparse"] + raw_profile_paths + ["-o", merged_profile_path]
 
         # Execute without shell=True for a list of arguments
-        subprocess.run(merge_cmd, check=True, capture_output=True, text=True)
-    except subprocess.CalledProcessError as e:
-        print(f"[-] Error merging profile data: {e}")
+        subprocess.run(merge_profiles_command, check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as error:
+        print(f"[-] Error merging profile data: {error}")
         return -1.0
 
     # --- Step 3: Generate HTML report using llvm-cov ---
@@ -127,52 +135,63 @@ def get_coverage(lava_path: LavaPaths) -> float:
         input_file=""
         ).split()[0].strip()
 
-    html_output = os.path.join(lava_path.generate_project_root_directory, "html")
-    show_cmd = [
-        cov_tool, "show",
+    html_report_dir = os.path.join(lava_path.generate_project_root_directory, "html")
+    html_report_command = [
+        llvm_cov_path, "show",
         instrumented_binary,
-        "-instr-profile=" + indexed_profdata,
+        "-instr-profile=" + merged_profile_path,
         "-format=html",
-        "-output-dir=" + html_output,
+        "-output-dir=" + html_report_dir,
         "-show-line-counts-or-regions",
         "-show-instantiations"
     ]
 
     print(f"[*] Generating HTML report via llvm-cov...")
     try:
-        subprocess.run(show_cmd, check=True)
-        print(f"[+] HTML coverage report generated: file://{os.path.abspath(os.path.join(html_output, 'index.html'))}")
-    except subprocess.CalledProcessError as e:
-        print(f"[-] Error generating HTML report: {e}")
+        subprocess.run(html_report_command, check=True)
+        print(f"[+] HTML coverage report generated: file://{os.path.abspath(os.path.join(html_report_dir, 'index.html'))}")
+    except subprocess.CalledProcessError as error:
+        print(f"[-] Error generating HTML report: {error}")
         return -1.0
 
     # --- Step 4: Parse overall coverage percentage ---
-    report_cmd = [
-        cov_tool, "report",
+    summary_command = [
+        llvm_cov_path, "report",
         instrumented_binary,
-        "-instr-profile=" + indexed_profdata
+        "-instr-profile=" + merged_profile_path
     ]
 
     try:
-        report_result = subprocess.run(report_cmd, capture_output=True, text=True, check=True)
+        report_result = subprocess.run(summary_command, capture_output=True, text=True, check=True)
         print(report_result.stdout)
 
         # Extract TOTAL percentage from the last line of the report
         # Usually looks like: TOTAL 23 12 52.17%
-        lines = report_result.stdout.strip().split('\n')
-        if lines:
-            last_line = lines[-1]
-            match = re.search(r'(\d+\.\d+)%', last_line)
-            if match:
-                line_coverage = float(match.group(1))
+        report_lines = report_result.stdout.strip().split('\n')
+        if report_lines:
+            summary_line = report_lines[-1]
+            percentage_match = re.search(r'(\d+\.\d+)%', summary_line)
+            if percentage_match:
+                line_coverage = float(percentage_match.group(1))
                 return line_coverage
-    except Exception as e:
-        print(f"[-] Could not parse coverage summary: {e}")
+    except Exception as error:
+        print(f"[-] Could not parse coverage summary: {error}")
 
     return -1.0
 
 
-def main():
+def main() -> None:
+    """
+    Main function to handle command-line arguments and initiate the coverage calculation process.
+    This function expects a LAVA project name to be provided via command-line arguments.
+    It checks for the existence of a local host.json configuration file, sets up the necessary paths
+    And directories, compiles the project with coverage instrumentation, executes the binary with all inputs,
+    and finally calculates and reports the overall line coverage percentage.
+    Args:
+        None.
+    Returns:
+        None.
+    """
     parser = argparse.ArgumentParser(description="Calculate code coverage using LLVM-COV.")
     parser.add_argument("--project", "-p", required=True, dest="project_name", help="Provide the LAVA project name")
     args = parser.parse_args()
