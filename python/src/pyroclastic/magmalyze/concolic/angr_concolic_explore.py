@@ -13,13 +13,17 @@ import logging
 import random
 import traceback
 from dataclasses import dataclass, field
-from typing import Callable, Optional
+from typing import Callable, Optional, TypeAlias
 from angr.exploration_techniques import ExplorationTechnique
 # https://github.com/angr/angr/blob/9fa64a7ce22a4ca3f43e159cb4a831ce586a3241/angr/sim_manager.py#L27
 from angr.sim_manager import SimulationManager
 # https://github.com/angr/angr/blob/9fa64a7ce22a4ca3f43e159cb4a831ce586a3241/angr/sim_state.py#L60
 from angr.sim_state import SimState
-from ..magmalyze.ptree import PTree, PTreeNode
+from .ptree import BranchPath, PTree, PTreeNode
+
+Edge: TypeAlias = tuple[int, int]  # Source and destination block addresses.
+Selection: TypeAlias = tuple[int, BranchPath]  # Step number and selected path.
+FlippedState: TypeAlias = tuple[SimState, bytes, Edge]
 
 logging.getLogger('angr').setLevel(logging.ERROR)
 logging.getLogger('pyvex').setLevel(logging.ERROR)
@@ -40,13 +44,13 @@ class Completion:
     input/output. The state itself is dropped as soon as this is taken, to save memory.
     """
     step: int
-    path: tuple
+    path: BranchPath
     data: bytes
     stdout: bytes
     origin: str
 
     @classmethod
-    def of(cls, step: int, path: tuple, state: SimState) -> "Completion":
+    def of(cls, step: int, path: BranchPath, state: SimState) -> "Completion":
         return cls(step, path, state.solver.eval(state.globals['sym_content'], cast_to=bytes),
                    state.posix.dumps(1), state.globals.get('origin_seed', 'unknown'))
 
@@ -55,15 +59,23 @@ class Completion:
 class Flip:
     """A branch flip: a new concrete input, taken the moment it was found."""
     step: int
-    path: tuple
+    path: BranchPath
     data: bytes
     origin: str
-    edge: tuple
+    edge: Edge
 
 
-def _edges(state: SimState) -> set:
-    addrs = list(state.history.bbl_addrs) + [state.addr]
-    return set(zip(addrs, addrs[1:]))
+
+def _edges(state: SimState) -> set[Edge]:
+    """
+    Returns the set of edges (source, target) in the control flow graph of the given state.
+    Args:
+        state: The SimState to analyze.
+    Returns:
+        A set of tuples representing the edges in the control flow graph of the state.
+    """
+    block_addresses = list(state.history.bbl_addrs) + [state.addr]
+    return set(zip(block_addresses, block_addresses[1:]))
 
 
 class SeedFlipper:
@@ -85,13 +97,13 @@ class SeedFlipper:
 
     SYSTEM_PREFIXES = ("/lib", "/usr/lib", "/lib64", "/usr/lib64")
 
-    def __init__(self, seed_edges: Optional[set] = None, max_flips_per_edge: Optional[int] = 4,
+    def __init__(self, seed_edges: Optional[set[Edge]] = None, max_flips_per_edge: Optional[int] = 4,
                  project: Optional[angr.Project] = None, solver_timeout_ms: Optional[int] = None):
         self.seed_edges = seed_edges
         self.max_flips_per_edge = max_flips_per_edge
         self.project = project
         self.solver_timeout_ms = solver_timeout_ms
-        self.flip_counts: dict[tuple, int] = {}
+        self.flip_counts: dict[Edge, int] = {}
         self.skipped = 0
         self.timed_out = 0
 
@@ -111,8 +123,8 @@ class SeedFlipper:
         path = getattr(obj, "binary", None)
         return bool(path) and not os.path.realpath(path).startswith(self.SYSTEM_PREFIXES)
 
-    def flip(self, unsat_states: list) -> list[tuple[SimState, bytes, tuple]]:
-        flipped = []
+    def flip(self, unsat_states: list[SimState]) -> list[FlippedState]:
+        flipped_states: list[FlippedState] = []
         for state in unsat_states:
             edge = (state.history.addr, state.addr)
             if not self.in_target(edge[0]):
@@ -149,8 +161,8 @@ class SeedFlipper:
                 continue
             state.preconstrainer.preconstrain(claripy.BVV(data), sym)
             self.flip_counts[edge] = self.flip_counts.get(edge, 0) + 1
-            flipped.append((state, data, edge))
-        return flipped
+            flipped_states.append((state, data, edge))
+        return flipped_states
 
 
 class PTreeSearch(ExplorationTechnique):
@@ -183,7 +195,7 @@ class PTreeSearch(ExplorationTechnique):
         self.tree = PTree()
         self.current: Optional[PTreeNode] = None
         self.step_count = 0
-        self.selections: list[tuple[int, tuple]] = []
+        self.selections: list[Selection] = []
         self.completions: list[Completion] = []
         self.errored = 0
         self.flipper = flipper
@@ -194,14 +206,14 @@ class PTreeSearch(ExplorationTechnique):
         # flip), so a run killed early (e.g. by SLURM) has already saved everything so far
         self.on_input = on_input
 
-    def _complete(self, path: tuple, state: SimState):
+    def _complete(self, path: BranchPath, state: SimState):
         c = Completion.of(self.step_count, path, state)
         self.completions.append(c)
         if self.on_input is not None:
             self.on_input(GeneratedInput(path=c.path, data=c.data, stdout=c.stdout, origin=c.origin,
                                          complete=True, step=c.step, kind="done"))
 
-    def _flipped(self, path: tuple, state: SimState, data: bytes, edge: tuple):
+    def _flipped(self, path: BranchPath, state: SimState, data: bytes, edge: Edge):
         f = Flip(self.step_count, path, data, state.globals.get('origin_seed', 'unknown'), edge)
         self.flips.append(f)
         if self.on_input is not None:
@@ -238,31 +250,31 @@ class PTreeSearch(ExplorationTechnique):
         self.step_count += 1
 
         # Only the selected state was active, so everything new came from it
-        alive = list(simgr.stashes[stash])
-        finished = simgr.stashes['deadended'][dead_before:]
+        active_states = list(simgr.stashes[stash])
+        finished_states = simgr.stashes['deadended'][dead_before:]
         self.errored += len(simgr.errored) - errored_before
 
-        flipped = []
+        flipped_states: list[FlippedState] = []
         if self.flipper is not None:
-            flipped = self.flipper.flip(simgr.stashes.get('unsat', []))
+            flipped_states = self.flipper.flip(simgr.stashes.get('unsat', []))
             simgr.drop(stash='unsat')
-        flip_info = {id(state): (data, edge) for state, data, edge in flipped}
+        flip_by_state_id = {id(state): (data, edge) for state, data, edge in flipped_states}
 
-        successors = alive + [state for state, _, _ in flipped] + finished
+        successors = active_states + [state for state, _, _ in flipped_states] + finished_states
         if len(successors) >= 2:
             children = self.tree.fork(leaf, successors,
                                       order_rng=self.rng if self.strategy == "dfs" else None)
             for child in children:
-                if id(child.state) in flip_info:
-                    self._flipped(child.path, child.state, *flip_info[id(child.state)])
-                elif any(child.state is s for s in finished):
+                if id(child.state) in flip_by_state_id:
+                    self._flipped(child.path, child.state, *flip_by_state_id[id(child.state)])
+                elif any(child.state is s for s in finished_states):
                     self._complete(child.path, child.state)
                     self.tree.kill(child)
             self._enforce_cap()
-        elif len(alive) == 1:
-            self.tree.advance(leaf, alive[0])
+        elif len(active_states) == 1:
+            self.tree.advance(leaf, active_states[0])
         else:
-            for state in finished:
+            for state in finished_states:
                 self._complete(leaf.path, state)
             self.tree.kill(leaf)
         # Everything needed from finished states is in self.completions now
@@ -278,13 +290,13 @@ class PTreeSearch(ExplorationTechnique):
             self.tree.kill(self.tree.oldest_leaf())
             self.dropped += 1
 
-    def live_states(self) -> list[tuple[tuple, SimState]]:
+    def live_states(self) -> list[tuple[BranchPath, SimState]]:
         return [(leaf.path, leaf.state) for leaf in self.tree.leaves()]
 
 
 @dataclass
 class GeneratedInput:
-    path: tuple
+    path: BranchPath
     data: bytes
     stdout: bytes
     origin: str
@@ -301,7 +313,7 @@ class ExplorationResult:
     seed: Optional[int]
     steps: int
     elapsed: float
-    selections: list[tuple[int, tuple]]
+    selections: list[Selection]
     inputs: list[GeneratedInput] = field(default_factory=list)
     errored: int = 0
     error: Optional[str] = None
@@ -335,7 +347,7 @@ class InputSink:
     seed, strategy, run id), so every generated input is attributable later.
     """
 
-    def __init__(self, output_dirs: tuple = (), run_id: str = "run", run_info: Optional[dict] = None):
+    def __init__(self, output_dirs: tuple[str, ...] = (), run_id: str = "run", run_info: Optional[dict] = None):
         self.dirs = list(output_dirs)
         self.run_id = run_id
         self.run_info = run_info or {}
@@ -366,7 +378,13 @@ class InputSink:
 
 
 def peak_rss_mb() -> int:
-    """This process's peak memory so far, in MB (0 where the resource module is missing)."""
+    """
+    This process's peak memory so far, in MB (0 where the resource module is missing).
+    Args:
+        None.
+    Returns:
+        Peak memory usage in MB, or 0 if the resource module is unavailable.
+    """
     try:
         import resource
     except ImportError:
@@ -379,6 +397,9 @@ def set_solver_timeout(state: SimState, timeout_ms: Optional[int]):
     Per-query solver timeout in ms (claripy's default is 300000, 5 minutes). A query that
     times out raises ClaripySolverInterruptError: during a step, angr moves that state to the
     errored stash; during a flip, the flip is skipped.
+    Args:
+        state: The SimState whose solver timeout to set.
+        timeout_ms: Timeout in milliseconds, or None to use claripy's default.
     """
     if timeout_ms is not None:
         state.solver._solver.timeout = timeout_ms
@@ -389,6 +410,11 @@ def create_seeded_state(project: angr.Project, actual_argv: list[str], input_fil
     """
     EVERY byte of the file is symbolic, preconstrained to the seed's
     bytes, so the run follows the seed's path.
+    Args:
+        project: The angr Project for the binary under test.
+        actual_argv: The command line to run, with the symbolic file path in place.
+        input_file_path: Path to the seed input file.
+        solver_timeout_ms: Per-query solver timeout in milliseconds, or None for claripy's default.
     """
     with open(input_file_path, 'rb') as fd:
         concrete = fd.read() or b"\x00"
@@ -411,10 +437,16 @@ def create_seeded_state(project: angr.Project, actual_argv: list[str], input_fil
     return state
 
 
-def trace_seed_edges(project: angr.Project, states: list, max_steps: Optional[int] = None) -> set:
+def trace_seed_edges(project: angr.Project, states: list[SimState], max_steps: Optional[int] = None) -> set[Edge]:
     """
     Run each seeded state along its seed's own path (preconstrained, so it doesn't fork) and
     return the union of edges they cover. This is what the seed set already reaches.
+    Args:
+        project: The angr Project for the binary under test.
+        states: A list of seeded SimStates to trace.
+        max_steps: Optional maximum number of steps to take per state; None = run until termination.
+    Returns:
+        A set of edges (source address, target address) covered by the seed inputs.
     """
     edges = set()
     for state in states:
@@ -432,6 +464,10 @@ def make_run_id() -> str:
     """
     A per-run tag for output file names: time + pid, plus the SLURM job/array ids when set, so
     parallel array jobs writing to one directory never collide.
+    Args:
+        None.
+    Returns:
+        A string suitable for use in file names, unique to this run.
     """
     parts = [time.strftime('%Y%m%d-%H%M%S'), str(os.getpid())]
     job = os.environ.get("SLURM_ARRAY_JOB_ID") or os.environ.get("SLURM_JOB_ID")
@@ -445,8 +481,8 @@ def make_run_id() -> str:
 
 def explore(binary_path: str, argv: list[str], seed_files: list[str], strategy: str = "klee",
             seed: Optional[int] = None, max_steps: Optional[int] = None, timeout: Optional[float] = None,
-            max_flips_per_edge: Optional[int] = 4, seed_coverage_filter: bool = True,
-            max_live_states: Optional[int] = None, output_dirs: tuple = (),
+            max_memory_mb: Optional[int] = None,  max_flips_per_edge: Optional[int] = 4, seed_coverage_filter: bool = True,
+            max_live_states: Optional[int] = None, output_dirs: tuple[str, ...] = (),
             solver_timeout: Optional[float] = DEFAULT_SOLVER_TIMEOUT,
             strict: bool = False) -> ExplorationResult:
     """
@@ -468,6 +504,23 @@ def explore(binary_path: str, argv: list[str], seed_files: list[str], strategy: 
 
     An exception during exploration is logged and the inputs found so far are still
     returned (result.error is set), unless strict=True, which re-raises it.
+    Args:
+        binary_path: Path to the binary to explore.
+        argv: The command line to run.
+        seed_files: A list of seed files to use as initial inputs.
+        strategy: The search strategy to use.
+        seed: A seed for the random number generator.
+        max_steps: Optional maximum number of steps to take per state; None = run until termination.
+        timeout: Optional timeout in seconds; None = no timeout.
+        max_memory_mb: Optional maximum memory usage in MB; None = no limit.
+        max_flips_per_edge: Optional maximum number of flips allowed per edge; None = no limit.
+        seed_coverage_filter: Whether to filter out flips that don't cover new edges.
+        max_live_states: Optional maximum number of live states; None = no limit.
+        output_dirs: A tuple of directories to write output files to.
+        solver_timeout: Optional timeout for each solver query in seconds; None = claripy's default.
+        strict: Whether to re-raise exceptions instead of logging them.
+    Returns:
+        An ExplorationResult object containing the results of the exploration.
     """
     rng = random.Random(seed)
     p = angr.Project(binary_path, auto_load_libs=True, load_debug_info=True)
@@ -562,13 +615,29 @@ def explore(binary_path: str, argv: list[str], seed_files: list[str], strategy: 
 def perform_batch_concolic_exploration(project_paths, timeout: int = 3600, strategy: str = "klee",
                                        seed: Optional[int] = None, max_steps: Optional[int] = None,
                                        max_flips_per_edge: Optional[int] = 4, seed_coverage_filter: bool = True,
-                                       max_live_states: Optional[int] = None, seeds_dir: Optional[str] = None,
+                                       max_live_states: Optional[int] = None, max_memory_mb: Optional[int] = None,
+                                       seeds_dir: Optional[str] = None,
                                        output_dir: Optional[str] = None,
                                        solver_timeout: Optional[float] = DEFAULT_SOLVER_TIMEOUT) -> ExplorationResult:
     """
     Explore a LAVA project's built binary. Seeds come from seeds_dir, or by default the copy of
     the project's inputs/ next to the build. New inputs go to output_dir, or by default next to
     those seeds plus a backup in <config_dir>/generated_inputs.
+    Args:
+        project_paths: The LavaPaths object for the project.
+        timeout: Maximum time in seconds to run the exploration (default 3600).
+        strategy: The exploration strategy to use (default "klee").
+        seed: Optional random seed for reproducibility (default None).
+        max_steps: Optional maximum number of steps to take (default None, run until termination).
+        max_flips_per_edge: Maximum number of flips per edge (default 4).
+        seed_coverage_filter: Whether to skip flips that don't cover new edges (default True).
+        max_live_states: Optional maximum number of live states to keep (default None, no limit).
+        max_memory_mb: Optional maximum memory usage in MB (default None, no limit).
+        seeds_dir: Optional directory to read seed inputs from (default None, use project's inputs/).
+        output_dir: Optional directory to write generated inputs to (default None, use project's config directory).
+        solver_timeout: Optional timeout for each solver query in seconds (default 30).
+    Returns:
+        An ExplorationResult object containing the results of the exploration.
     """
     full_cmd_str = project_paths.config['command'].format(
         install_dir=shlex.quote(str(project_paths.generate_executable_install_dir)),
@@ -576,8 +645,11 @@ def perform_batch_concolic_exploration(project_paths, timeout: int = 3600, strat
     ).strip()
     argv_template = shlex.split(full_cmd_str)
 
+    if max_memory_mb is not None:
+        os.environ['MAX_MEMORY_MB'] = str(max_memory_mb)
+
     inputs_directory = seeds_dir or project_paths.generate_directory_inputs_path
-    seed_files = []
+    seed_files: list[str] = []
     if os.path.isdir(inputs_directory):
         # Everything in the directory is a seed, except this tool's own log and temp files
         seed_files = sorted(os.path.join(inputs_directory, f) for f in os.listdir(inputs_directory)
@@ -593,7 +665,7 @@ def perform_batch_concolic_exploration(project_paths, timeout: int = 3600, strat
     result = explore(argv_template[0], argv_template, seed_files, strategy=strategy, seed=seed,
                      max_steps=max_steps, timeout=timeout, max_flips_per_edge=max_flips_per_edge,
                      seed_coverage_filter=seed_coverage_filter, max_live_states=max_live_states,
-                     output_dirs=output_dirs, solver_timeout=solver_timeout)
+                     max_memory_mb=max_memory_mb, output_dirs=output_dirs, solver_timeout=solver_timeout)
 
     print("\n" + "=" * 40)
     print("      PATH DISCOVERY TRACE")
@@ -608,8 +680,8 @@ def perform_batch_concolic_exploration(project_paths, timeout: int = 3600, strat
 
 
 def main():
-    from ..magmalyze.coverage import setup, compile
-    from ..utils.vars import LavaPaths
+    from ..corpus.coverage import setup, compile
+    from ...utils.vars import LavaPaths
 
     parser = argparse.ArgumentParser(description="Generate new inputs for a LAVA project with concolic execution "
                                                  "(KLEE random-path search).")
@@ -664,6 +736,7 @@ def main():
         max_flips_per_edge=args.max_flips_per_edge or None,
         seed_coverage_filter=not args.no_seed_filter,
         max_live_states=args.max_live_states,
+        max_memory_mb=args.max_memory_mb,
         solver_timeout=args.solver_timeout or None,
         seeds_dir=args.seeds_dir,
         output_dir=args.output_dir,

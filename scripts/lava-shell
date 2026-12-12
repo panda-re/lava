@@ -4,7 +4,7 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: scripts/docker-shell.sh [OPTIONS] [COMMAND [ARG...]]
+Usage: lava-shell [OPTIONS] [COMMAND [ARG...]]
 
 Without COMMAND, open an interactive bash shell.
   --runtime NAME    docker (default), podman, apptainer, or singularity
@@ -12,14 +12,15 @@ Without COMMAND, open an interactive bash shell.
   --workspace DIR   Bind and work in DIR (default: current directory)
   --network NAME    Docker/Podman network (default: host)
   --env-file FILE   Docker/Podman environment file (default: workspace .env if present)
+  --cgroup-conf KEY=VALUE  Podman cgroup v2 setting (repeatable)
   --help            Show this help
 
 Examples:
-  scripts/docker-shell.sh
-  scripts/docker-shell.sh lava-init
-  scripts/docker-shell.sh --runtime podman --env-file .env lava-init
-  scripts/docker-shell.sh --network lava lava -ak toy
-  scripts/docker-shell.sh --runtime apptainer --image /scratch/lava.sif lava -tc toy
+  lava-shell
+  lava-shell lava-init
+  lava-shell --runtime podman --env-file .env lava-init
+  lava-shell --network lava lava -ak toy
+  lava-shell --runtime apptainer --image /scratch/lava.sif lava -tc toy
 
 The workspace must contain target_bins/ and target_configs/ for lava-init.
 Export POSTGRES_USER and POSTGRES_PASSWORD and set the database host/port in
@@ -33,10 +34,11 @@ image=pandare/lava:latest
 workspace=$PWD
 network=
 env_file=
+cgroup_args=()
 while (($#)); do
     case $1 in
         --help|-h) usage; exit 0 ;;
-        --runtime|--image|--workspace|--network|--env-file)
+        --runtime|--image|--workspace|--network|--env-file|--cgroup-conf)
             if (($# < 2)) || [[ -z $2 ]]; then
                 printf 'Missing value for %s\n' "$1" >&2; exit 2
             fi
@@ -46,6 +48,11 @@ while (($#)); do
                 --workspace) workspace=$2 ;;
                 --network) network=$2 ;;
                 --env-file) env_file=$2 ;;
+                --cgroup-conf)
+                    if [[ $2 != ?*=?* ]]; then
+                        echo '--cgroup-conf requires KEY=VALUE' >&2; exit 2
+                    fi
+                    cgroup_args+=("--cgroup-conf=$2") ;;
             esac
             shift 2 ;;
         --) shift; break ;;
@@ -60,6 +67,9 @@ esac
 if [[ $runtime != docker && $runtime != podman && ( -n $network || -n $env_file ) ]]; then
     printf '--network and --env-file require Docker or Podman\n' >&2
     exit 2
+fi
+if (( ${#cgroup_args[@]} )) && [[ $runtime != podman ]]; then
+    echo '--cgroup-conf requires --runtime podman' >&2; exit 2
 fi
 command -v "$runtime" >/dev/null || { printf '%s is not on PATH\n' "$runtime" >&2; exit 127; }
 workspace=$(cd -- "$workspace" && pwd -P)
@@ -90,7 +100,7 @@ if [[ $runtime == docker || $runtime == podman ]]; then
         --env "HOME=$HOME" --env "USER=$user_name"
         --env LANG=C.UTF-8)
     # Rootless Podman must preserve host IDs for writable bind mounts.
-    if [[ $runtime == podman ]]; then args+=(--userns=keep-id); fi
+    if [[ $runtime == podman ]]; then args+=(--userns=keep-id "${cgroup_args[@]}"); fi
     if [[ -n $env_file ]]; then args+=(--env-file "$env_file"); fi
     if [[ -t 0 ]]; then args+=(-i); fi
     if [[ -t 0 && -t 1 ]]; then args+=(-t); fi

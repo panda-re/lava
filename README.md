@@ -49,12 +49,12 @@ network settings.
 From a workspace containing `target_bins/` and `target_configs/`, use the
 launcher to open a shell or run a command. It mounts the workspace at the same
 absolute path so paths written to `host.json` remain valid between runs.
-Replace `/path/to/lava` with the checkout containing the launcher:
+The wheel installs `lava-shell`. From a source checkout, use `/path/to/lava/scripts/lava-shell` in its place.
 
 ```bash
-/path/to/lava/scripts/docker-shell.sh
-/path/to/lava/scripts/docker-shell.sh lava-init
-/path/to/lava/scripts/docker-shell.sh lava --help
+lava-shell
+lava-shell lava-init
+lava-shell lava --help
 ```
 
 Docker runs as your UID/GID with your host `HOME` path and always mounts
@@ -72,7 +72,7 @@ On Linux, this lets LAVA reach PostgreSQL on the host machine; keep
 `host.json` (for example, `5433`):
 
 ```bash
-/path/to/lava/scripts/docker-shell.sh lava -ak toy
+lava-shell lava -ak toy
 ```
 
 Override the default with `--network NETWORK` for a database container on a
@@ -80,7 +80,7 @@ shared Docker network. Use its container name
 as `"host"` and its internal PostgreSQL port (usually `5432`). Once configured:
 
 ```bash
-/path/to/lava/scripts/docker-shell.sh --network NETWORK lava -ak toy
+lava-shell --network NETWORK lava -ak toy
 ```
 
 `-k` deletes existing project data without confirmation. The launcher replaces
@@ -94,9 +94,9 @@ versioned image once into persistent storage, then reuse it for jobs:
 
 ```bash
 apptainer pull /path/to/scratch/lava-v3.3.4.sif docker://pandare/lava:v3.3.4
-/path/to/lava/scripts/docker-shell.sh --runtime apptainer \
+lava-shell --runtime apptainer \
   --image /path/to/scratch/lava-v3.3.4.sif lava-init
-/path/to/lava/scripts/docker-shell.sh --runtime apptainer \
+lava-shell --runtime apptainer \
   --image /path/to/scratch/lava-v3.3.4.sif lava -tc toy
 ```
 
@@ -145,7 +145,7 @@ Paths specified within these configuration files are relative to values set
 in your `host.json` file.
 
 ### Setting up postgres SQL database
-As alluded to, you should create a Postgres SQL user. You can use a script to [using the environment variables](https://github.com/panda-re/lava/blob/master/scripts/setup_postgres.sh) for the following:
+The [`lava-db-setup`](scripts/lava-db-setup) script uses the PostgreSQL environment variables to configure the host database.
 * Create the user with provided username and password from environment variables.
 * Update Postgres SQL database on host to accept traffic from external sources (e. g. LAVA Docker container)
 
@@ -156,8 +156,8 @@ schema, rows, IDs, relationships, and sequence values. The diagnostic table
 printer is not a backup. After mining finishes, run:
 
 ```bash
-./scripts/dump_database.sh toy_andrew toy_andrew.dump
-./scripts/import_database.sh toy_andrew.dump toy_andrew_restored
+lava-db-dump toy_andrew toy_andrew.dump
+lava-db-import toy_andrew.dump toy_andrew_restored
 ```
 
 Pass actual PostgreSQL database names, including the `db_suffix` from
@@ -222,8 +222,8 @@ target data, and PANDA cache into the LAVA container at the same absolute paths
 used in your configurations, with appropriate write permissions. Use the launcher with Podman (it preserves your host UID/GID for mounted files):
 
 ```bash
-scripts/docker-shell.sh --runtime podman --env-file .env lava-init
-scripts/docker-shell.sh --runtime podman --env-file .env
+lava-shell --runtime podman --env-file .env lava-init
+lava-shell --runtime podman --env-file .env
 ```
 
 The second command opens an interactive LAVA shell. Host networking is the

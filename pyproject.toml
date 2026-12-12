@@ -4,7 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 include-package-data = true
-script-files = ["scripts/docker-shell.sh"]
+script-files = [
+    "scripts/lava-shell",
+    "scripts/lava-db-dump",
+    "scripts/lava-db-import",
+    "scripts/lava-db-setup",
+    "scripts/magmalyze-smoke.sbatch",
+]
 
 [tool.pytest.ini_options]
 # Add both 'src' (for your code) and 'tests' (for generated lava_pb2)
@@ -82,21 +88,24 @@ classifiers = [
     "Natural Language :: English"
 ]
 [project.scripts]
-lava-competition = "pyroclastic.competition:main"
-lava-grade-competition = "pyroclastic.competition.grade_competition:main"
-lava-strip-macros = "pyroclastic.competition.replace_macros:main"
-lava-compare = "pyroclastic.utils.compare_architectures:main"
 lava = "pyroclastic.lava:main"
 lava-dump = "pyroclastic.utils.database_types:main"
 lava-init = "pyroclastic.utils.init_host:main"
 lava-verify = "pyroclastic.inject.verify_build:main"
-lava-coverage = "pyroclastic.magmalyze.coverage:main"
-lava-seed-minimize = "pyroclastic.magmalyze.seed_minimize:main"
-magmalyze = "pyroclastic.magmalyze.angr_concolic_explore:main"
-magmalyze-demo = "pyroclastic.magmalyze.explore_demo:main"
-# Mostly used for Testing
+# Used for getting new seeds for deeper bug injection
+lava-coverage = "pyroclastic.magmalyze.corpus.coverage:main"
+lava-seed-minimize = "pyroclastic.magmalyze.corpus.seed_minimize:main"
+magmalyze = "pyroclastic.magmalyze.concolic.angr_concolic_explore:main"
+magmalyze-demo = "pyroclastic.magmalyze.concolic.explore_demo:main"
+# Mostly used for Testing the Tainting
 taint-plog = "pyroclastic.taint.bug_mining:main"
 mine-plog = "pyroclastic.taint.find_bug_injection:main"
+# Used for Rode0Day after Tainting
+lava-competition = "pyroclastic.competition:main"
+lava-grade-competition = "pyroclastic.competition.grade_competition:main"
+lava-strip-macros = "pyroclastic.competition.replace_macros:main"
+# After Tainting, check how DB changes by architecture
+lava-compare = "pyroclastic.utils.compare_architectures:main"
 
 [project.urls]
 Homepage = "https://github.com/panda-re/lava"

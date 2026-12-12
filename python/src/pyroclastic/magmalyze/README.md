@@ -42,6 +42,60 @@ Every new input is written the moment it's found, with a line in `generated_inpu
 recording where it came from. SIGTERM stops a run cleanly, so on SLURM use
 `#SBATCH --signal=TERM@120` to keep everything found before the time limit.
 
+### Limit CPU and memory on shared servers
+
+> [!WARNING]
+> Long runs can exhaust a shared server's RAM. Magmalyze reports peak RSS.
+> The `--max-live-states` option limits the number of waiting states, but
+> individual states vary in size. Neither feature enforces a memory budget.
+
+Outside Slurm, use a separate cgroup for each run. On the MESS lab server,
+apply the limits directly to the Podman container. A host scope around the
+launcher may leave the container in a separate cgroup.
+
+From the workspace, use the updated `lava-shell` with Podman and cgroup v2.
+First verify the limits inside a disposable container. This check does not
+allocate the full memory budget.
+
+```bash
+lava-shell --runtime podman \
+  --cgroup-conf 'cpu.max=100000 100000' \
+  --cgroup-conf memory.high=23622320128 \
+  --cgroup-conf memory.max=25769803776 \
+  --cgroup-conf memory.swap.max=0 \
+  cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.high /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.swap.max
+```
+
+Expect `100000 100000` (one CPU), `23622320128` (22 GiB throttling threshold), `25769803776` (24 GiB hard
+limit), and `0` (swap disabled), in that order. If the check fails or prints
+different values, verify Podman's cgroup permissions before relying on the cap.
+
+The whole container shares 100,000 microseconds of CPU time per 100,000
+microsecond period. Linux can schedule threads on different cores. This
+quota also covers build tools and subprocesses, so parallel builds may
+take longer. Keep the quotes around the two values.
+
+For a run with an eight-hour exploration timeout, replace `PROJECT` with
+your project name. All other exploration options retain their defaults.
+
+```bash
+lava-shell --runtime podman \
+  --cgroup-conf 'cpu.max=100000 100000' \
+  --cgroup-conf memory.high=23622320128 \
+  --cgroup-conf memory.max=25769803776 \
+  --cgroup-conf memory.swap.max=0 \
+  magmalyze -p PROJECT --timeout 28800
+```
+
+The timeout is checked during exploration. Build time and shutdown can
+extend the total runtime. If memory reclaim fails, Linux can kill the
+container's processes before final statistics are written. Four containers
+have a combined ceiling of 96 GiB. Leave room for other users.
+
+For a native Linux process outside Podman, prefix the command with
+`systemd-run --user --scope -p MemoryHigh=22G -p MemoryMax=24G -p MemorySwapMax=0`.
+On Slurm, check that the cluster enforces the requested job memory.
+
 ### Where the new inputs go
 One `.bin` file per new input (e.g. `gen_<seed>_flip_<run-id>_00042.bin`) plus
 `generated_inputs.jsonl`, one line per file saying where it came from (step, seed input, RNG
