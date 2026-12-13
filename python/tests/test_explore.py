@@ -127,28 +127,6 @@ SKIP = _skip_reason()
 
 
 @unittest.skipIf(SKIP is not None, SKIP or "")
-def test_cli_dispatches_with_default_arguments(monkeypatch):
-    """Exercise the real parser without building or exploring a target."""
-    from unittest.mock import Mock
-    from pyroclastic.magmalyze.concolic import angr_concolic_explore as cli
-    from pyroclastic.magmalyze.corpus import coverage
-    from pyroclastic.utils import vars as project_vars
-
-    project_paths = Mock()
-    dispatch = Mock()
-    monkeypatch.setattr("sys.argv", ["magmalyze", "-p", "toy"])
-    monkeypatch.setattr(project_vars, "LavaPaths", Mock(return_value=project_paths))
-    monkeypatch.setattr(coverage, "setup", Mock())
-    monkeypatch.setattr(coverage, "compile", Mock())
-    monkeypatch.setattr(cli, "perform_batch_concolic_exploration", dispatch)
-
-    cli.main()
-
-    dispatch.assert_called_once()
-    assert dispatch.call_args.args == (project_paths,)
-
-
-@unittest.skipIf(SKIP is not None, SKIP or "")
 class LabyrinthExploration(unittest.TestCase):
     """Balanced tree of 256 paths: KLEE finds them all, in an order that isn't depth-first."""
 

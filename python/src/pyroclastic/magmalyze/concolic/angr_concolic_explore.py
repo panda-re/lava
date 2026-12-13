@@ -481,7 +481,7 @@ def make_run_id() -> str:
 
 def explore(binary_path: str, argv: list[str], seed_files: list[str], strategy: str = "klee",
             seed: Optional[int] = None, max_steps: Optional[int] = None, timeout: Optional[float] = None,
-            max_memory_mb: Optional[int] = None,  max_flips_per_edge: Optional[int] = 4, seed_coverage_filter: bool = True,
+            max_flips_per_edge: Optional[int] = 4, seed_coverage_filter: bool = True,
             max_live_states: Optional[int] = None, output_dirs: tuple[str, ...] = (),
             solver_timeout: Optional[float] = DEFAULT_SOLVER_TIMEOUT,
             strict: bool = False) -> ExplorationResult:
@@ -489,7 +489,7 @@ def explore(binary_path: str, argv: list[str], seed_files: list[str], strategy: 
     Concolic exploration of binary_path from seed_files: every input byte
     symbolic, preconstrained to each seed, so runs follow real paths; each input-dependent
     branch that could go the other way becomes a new input and a new run. max_flips_per_edge
-    and seed_coverage_filter bound the flips (see SeedFlipper); max_live_states caps memory;
+    and seed_coverage_filter bound the flips (see SeedFlipper); max_live_states limits waiting states;
     solver_timeout (seconds per solver query, None = claripy's 5 minutes) keeps one hard
     query from stalling the run.
 
@@ -512,7 +512,6 @@ def explore(binary_path: str, argv: list[str], seed_files: list[str], strategy: 
         seed: A seed for the random number generator.
         max_steps: Optional maximum number of steps to take per state; None = run until termination.
         timeout: Optional timeout in seconds; None = no timeout.
-        max_memory_mb: Optional maximum memory usage in MB; None = no limit.
         max_flips_per_edge: Optional maximum number of flips allowed per edge; None = no limit.
         seed_coverage_filter: Whether to filter out flips that don't cover new edges.
         max_live_states: Optional maximum number of live states; None = no limit.
@@ -615,7 +614,7 @@ def explore(binary_path: str, argv: list[str], seed_files: list[str], strategy: 
 def perform_batch_concolic_exploration(project_paths, timeout: int = 3600, strategy: str = "klee",
                                        seed: Optional[int] = None, max_steps: Optional[int] = None,
                                        max_flips_per_edge: Optional[int] = 4, seed_coverage_filter: bool = True,
-                                       max_live_states: Optional[int] = None, max_memory_mb: Optional[int] = None,
+                                       max_live_states: Optional[int] = None,
                                        seeds_dir: Optional[str] = None,
                                        output_dir: Optional[str] = None,
                                        solver_timeout: Optional[float] = DEFAULT_SOLVER_TIMEOUT) -> ExplorationResult:
@@ -632,7 +631,6 @@ def perform_batch_concolic_exploration(project_paths, timeout: int = 3600, strat
         max_flips_per_edge: Maximum number of flips per edge (default 4).
         seed_coverage_filter: Whether to skip flips that don't cover new edges (default True).
         max_live_states: Optional maximum number of live states to keep (default None, no limit).
-        max_memory_mb: Optional maximum memory usage in MB (default None, no limit).
         seeds_dir: Optional directory to read seed inputs from (default None, use project's inputs/).
         output_dir: Optional directory to write generated inputs to (default None, use project's config directory).
         solver_timeout: Optional timeout for each solver query in seconds (default 30).
@@ -644,9 +642,6 @@ def perform_batch_concolic_exploration(project_paths, timeout: int = 3600, strat
         input_file="{SYMBOLIC_FILE_PATH}"
     ).strip()
     argv_template = shlex.split(full_cmd_str)
-
-    if max_memory_mb is not None:
-        os.environ['MAX_MEMORY_MB'] = str(max_memory_mb)
 
     inputs_directory = seeds_dir or project_paths.generate_directory_inputs_path
     seed_files: list[str] = []
@@ -665,7 +660,7 @@ def perform_batch_concolic_exploration(project_paths, timeout: int = 3600, strat
     result = explore(argv_template[0], argv_template, seed_files, strategy=strategy, seed=seed,
                      max_steps=max_steps, timeout=timeout, max_flips_per_edge=max_flips_per_edge,
                      seed_coverage_filter=seed_coverage_filter, max_live_states=max_live_states,
-                     max_memory_mb=max_memory_mb, output_dirs=output_dirs, solver_timeout=solver_timeout)
+                     output_dirs=output_dirs, solver_timeout=solver_timeout)
 
     print("\n" + "=" * 40)
     print("      PATH DISCOVERY TRACE")
@@ -696,7 +691,7 @@ def main():
     parser.add_argument("--no-seed-filter", action="store_true",
                         help="also flip toward edges the seeds already cover")
     parser.add_argument("--max-live-states", type=int, default=None,
-                        help="memory cap: most waiting runs kept (default: no cap; see the README)")
+                        help="maximum waiting states to keep (default: unlimited; see the README)")
     parser.add_argument("--solver-timeout", type=float, default=DEFAULT_SOLVER_TIMEOUT,
                         help=f"seconds per solver query (default {DEFAULT_SOLVER_TIMEOUT}; 0 = claripy's 5 minutes)")
     parser.add_argument("--seeds-dir", default=None,
