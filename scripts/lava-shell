@@ -12,11 +12,17 @@ Without COMMAND, open an interactive bash shell.
   --workspace DIR   Bind and work in DIR (default: current directory)
   --network NAME    Docker/Podman network (default: host)
   --env-file FILE   Docker/Podman environment file (default: workspace .env if present)
+  --cpus COUNT      CPU quota, including fractional values
+  --cpuset-cpus IDS Restrict execution to CPU IDs (e.g. 0,2-3)
+  --memory SIZE     Hard memory limit (e.g. 24G)
+  --memory-reservation SIZE  Soft memory reservation
+  --memory-swap SIZE  Combined memory and swap limit (use with --memory)
   --cgroup-conf KEY=VALUE  Podman cgroup v2 setting (repeatable)
   --help            Show this help
 
 Examples:
   lava-shell
+  lava-shell --cpus 1 --memory 24G --memory-swap 24G
   lava-shell lava-init
   lava-shell --runtime podman --env-file .env lava-init
   lava-shell --network lava lava -ak toy
@@ -35,9 +41,24 @@ workspace=$PWD
 network=
 env_file=
 cgroup_args=()
+resource_args=()
 while (($#)); do
     case $1 in
         --help|-h) usage; exit 0 ;;
+        --cpus|--cpuset-cpus|--memory|--memory-reservation|--memory-swap|\
+        --cpus=*|--cpuset-cpus=*|--memory=*|--memory-reservation=*|--memory-swap=*)
+            option=${1%%=*}
+            if [[ $1 == *=* ]]; then
+                value=${1#*=}
+            else
+                value=${2-}
+                shift
+            fi
+            if [[ -z $value || $value == --* ]]; then
+                printf 'Missing value for %s\n' "$option" >&2; exit 2
+            fi
+            resource_args+=("$option=$value")
+            shift ;;
         --runtime|--image|--workspace|--network|--env-file|--cgroup-conf)
             if (($# < 2)) || [[ -z $2 ]]; then
                 printf 'Missing value for %s\n' "$1" >&2; exit 2
@@ -93,7 +114,7 @@ if [[ $runtime == docker || $runtime == podman ]]; then
     fi
     mount_label=
     if [[ $runtime == podman ]]; then mount_label=,relabel=shared; fi
-    args=(run --rm --init --user "$(id -u):$(id -g)"
+    args=(run --rm --init "${resource_args[@]}" --user "$(id -u):$(id -g)"
         --mount "type=bind,source=$workspace,target=$workspace$mount_label"
         --mount "type=bind,source=$panda_cache,target=$panda_cache$mount_label"
         --workdir "$workspace"
@@ -115,6 +136,6 @@ else
         image="docker://$image"
     fi
     # Explicit overrides also work when the host has APPTAINERENV_* settings.
-    exec "$runtime" exec --bind "$workspace:$workspace" --pwd "$workspace" \
+    exec "$runtime" exec "${resource_args[@]}" --bind "$workspace:$workspace" --pwd "$workspace" \
         --env "USER=$user_name" "$image" "${command_args[@]}"
 fi

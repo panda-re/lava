@@ -65,6 +65,26 @@ The launcher uses
 `pandare/lava:latest` by default; use `--image pandare/lava:v3.3.4` to select a
 release, or `--image pandare/lava:local` for the local build above.
 
+To limit a container to one CPU's worth of time and 24 GiB of memory
+with no swap, use the same flags across supported runtimes.
+
+```bash
+lava-shell --runtime docker --cpus 1 --memory 24G --memory-swap 24G
+lava-shell --runtime podman --cpus 1 --memory 24G --memory-swap 24G
+lava-shell --runtime apptainer --image /path/to/lava.sif --cpus 1 --memory 24G --memory-swap 24G
+```
+
+Place resource flags before the command. The launcher leaves limits unchanged
+unless you specify them. Use `--cpuset-cpus` for CPU affinity and
+`--memory-reservation` for a soft reservation. Podman also accepts repeated
+`--cgroup-conf KEY=VALUE` settings.
+
+Apptainer and Singularity need versions that support these flags. For
+[unprivileged Apptainer limits](https://apptainer.org/docs/user/latest/cgroups.html),
+the host must delegate cgroup v2 controllers through systemd. Under Slurm,
+request resources through the scheduler and omit container limits unless
+the cluster supports nested controls.
+
 PostgreSQL must already be running. Export `POSTGRES_USER` and
 `POSTGRES_PASSWORD`. The launcher defaults to Docker host networking.
 On Linux, this lets LAVA reach PostgreSQL on the host machine; keep
