@@ -736,7 +736,6 @@ def main():
         max_flips_per_edge=args.max_flips_per_edge or None,
         seed_coverage_filter=not args.no_seed_filter,
         max_live_states=args.max_live_states,
-        max_memory_mb=args.max_memory_mb,
         solver_timeout=args.solver_timeout or None,
         seeds_dir=args.seeds_dir,
         output_dir=args.output_dir,
