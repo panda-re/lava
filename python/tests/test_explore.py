@@ -234,6 +234,25 @@ def _seed_file(workdir: str, size: int) -> str:
 
 
 @unittest.skipIf(SKIP is not None, SKIP or "")
+class SeedFlipperTargetCache(unittest.TestCase):
+    def test_in_target_caches_true_and_false_lookups(self):
+        from unittest.mock import Mock
+        from pyroclastic.magmalyze.concolic.angr_concolic_explore import SeedFlipper
+
+        main_object = object()
+        for resolved_object, expected in ((main_object, True), (None, False)):
+            with self.subTest(expected=expected):
+                project = Mock()
+                project.loader.main_object = main_object
+                project.loader.find_object_containing.return_value = resolved_object
+                flipper = SeedFlipper(project=project)
+
+                self.assertEqual(flipper.in_target(0x1000), expected)
+                self.assertEqual(flipper.in_target(0x1000), expected)
+                project.loader.find_object_containing.assert_called_once_with(0x1000)
+
+
+@unittest.skipIf(SKIP is not None, SKIP or "")
 class ConcolicExploration(unittest.TestCase):
     """
     Concolic exploration: every input byte symbolic, preconstrained to a
@@ -266,6 +285,28 @@ class ConcolicExploration(unittest.TestCase):
         # The seed's own path is one of them, and a 256-leaf tree needs exactly 255 flips
         self.assertIn("LLLLLLLL", self.paths)
         self.assertEqual(len(self.full.flips), 255)
+
+    def test_seed_edge_trace_matches_preconstrained_replay(self):
+        import angr
+        from pyroclastic.magmalyze.concolic.angr_concolic_explore import (
+            SYMBOLIC_FS_PATH, _edges, create_seeded_state, trace_seed_edges
+        )
+
+        actual_argv = [arg.replace("{SYMBOLIC_FILE_PATH}", SYMBOLIC_FS_PATH) for arg in self.argv]
+        seed_file = _seed_file(self.workdir, 8)
+        project = angr.Project(self.binary, auto_load_libs=True, load_debug_info=False)
+        state = create_seeded_state(project, actual_argv, seed_file)
+        reference = project.factory.simulation_manager(state.copy())
+        for _ in range(500):
+            if not reference.active:
+                break
+            reference.step()
+        expected = set()
+        for path_state in reference.active + reference.deadended:
+            expected |= _edges(path_state)
+
+        actual = trace_seed_edges(project, [state], max_steps=500, actual_argv=actual_argv)
+        self.assertEqual(actual, expected)
 
     def test_inputs_replay_on_the_real_binary(self):
         replay = os.path.join(self.workdir, "replay.bin")

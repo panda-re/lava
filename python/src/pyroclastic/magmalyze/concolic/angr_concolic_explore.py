@@ -103,6 +103,7 @@ class SeedFlipper:
         self.max_flips_per_edge = max_flips_per_edge
         self.project = project
         self.solver_timeout_ms = solver_timeout_ms
+        self._in_target_cache: dict[int, bool] = {}
         self.flip_counts: dict[Edge, int] = {}
         self.skipped = 0
         self.timed_out = 0
@@ -115,13 +116,18 @@ class SeedFlipper:
         """
         if self.project is None:
             return True
+        if addr in self._in_target_cache:
+            return self._in_target_cache[addr]
         obj = self.project.loader.find_object_containing(addr)
         if obj is None:
-            return False
-        if obj is self.project.loader.main_object:
-            return True
-        path = getattr(obj, "binary", None)
-        return bool(path) and not os.path.realpath(path).startswith(self.SYSTEM_PREFIXES)
+            in_target = False
+        elif obj is self.project.loader.main_object:
+            in_target = True
+        else:
+            path = getattr(obj, "binary", None)
+            in_target = bool(path) and not os.path.realpath(path).startswith(self.SYSTEM_PREFIXES)
+        self._in_target_cache[addr] = in_target
+        return in_target
 
     def flip(self, unsat_states: list[SimState]) -> list[FlippedState]:
         flipped_states: list[FlippedState] = []
@@ -418,8 +424,18 @@ def create_seeded_state(project: angr.Project, actual_argv: list[str], input_fil
     """
     with open(input_file_path, 'rb') as fd:
         concrete = fd.read() or b"\x00"
-    sym = claripy.BVS(f'sym_{os.path.basename(input_file_path)}', len(concrete) * 8)
-    simfile = angr.SimFile(SYMBOLIC_FS_PATH, content=sym, size=len(concrete))
+    state = _create_input_state(project, actual_argv, concrete, os.path.basename(input_file_path),
+                                solver_timeout_ms, symbolic_input=True)
+    print(f"[*] State Initialized: {os.path.basename(input_file_path)} ({len(concrete)} bytes, "
+          f"all symbolic, preconstrained to the seed)")
+    return state
+
+
+def _create_input_state(project: angr.Project, actual_argv: list[str], concrete: bytes, input_name: str,
+                        solver_timeout_ms: Optional[int], symbolic_input: bool) -> SimState:
+    content = (claripy.BVS(f'sym_{input_name}', len(concrete) * 8) if symbolic_input
+               else claripy.BVV(concrete))
+    simfile = angr.SimFile(SYMBOLIC_FS_PATH, content=content, size=len(concrete))
     state = project.factory.full_init_state(
         args=actual_argv,
         fs={SYMBOLIC_FS_PATH: simfile},
@@ -429,34 +445,63 @@ def create_seeded_state(project: angr.Project, actual_argv: list[str], input_fil
         }
     )
     set_solver_timeout(state, solver_timeout_ms)
-    state.preconstrainer.preconstrain(claripy.BVV(concrete), sym)
-    state.globals['sym_content'] = sym
-    state.globals['origin_seed'] = os.path.basename(input_file_path)
-    print(f"[*] State Initialized: {os.path.basename(input_file_path)} ({len(concrete)} bytes, "
-          f"all symbolic, preconstrained to the seed)")
+    if symbolic_input:
+        state.preconstrainer.preconstrain(claripy.BVV(concrete), content)
+    state.globals['sym_content'] = content
+    state.globals['origin_seed'] = input_name
     return state
 
 
-def trace_seed_edges(project: angr.Project, states: list[SimState], max_steps: Optional[int] = None) -> set[Edge]:
+def trace_seed_edges(project: angr.Project, states: list[SimState], max_steps: Optional[int] = None, *,
+                     actual_argv: list[str], solver_timeout_ms: Optional[int] = None) -> set[Edge]:
     """
-    Run each seeded state along its seed's own path (preconstrained, so it doesn't fork) and
-    return the union of edges they cover. This is what the seed set already reaches.
+    Replay each seed as concrete input and return the union of edges it covers.
     Args:
         project: The angr Project for the binary under test.
         states: A list of seeded SimStates to trace.
         max_steps: Optional maximum number of steps to take per state; None = run until termination.
+        actual_argv: The command line to run, with the symbolic file path in place.
+        solver_timeout_ms: Per-query solver timeout in milliseconds.
     Returns:
         A set of edges (source address, target address) covered by the seed inputs.
     """
-    edges = set()
-    for state in states:
-        sm = project.factory.simulation_manager(state.copy())
+    edges: set[Edge] = set()
+    trace_started = time.monotonic()
+    last_report = trace_started
+    total_steps = 0
+    logger.info("Tracing seed coverage for %d seeds", len(states))
+    for seed_number, state in enumerate(states, start=1):
+        seed_name = state.globals.get('origin_seed', 'unknown')
+        logger.info("Tracing seed %d/%d: %s", seed_number, len(states), seed_name)
+        concrete = state.solver.eval(state.globals['sym_content'], cast_to=bytes)
+        replay_state = _create_input_state(project, actual_argv, concrete, seed_name,
+                                           solver_timeout_ms, symbolic_input=False)
+        sm = project.factory.simulation_manager(replay_state)
         steps = 0
         while sm.active and (max_steps is None or steps < max_steps):
             sm.step()
             steps += 1
+            total_steps += 1
+            now = time.monotonic()
+            if now - last_report >= 30:
+                if sm.active:
+                    current_addr = sm.active[0].addr
+                    obj = project.loader.find_object_containing(current_addr)
+                    obj_name = os.path.basename(getattr(obj, "binary", "") or "") or "unknown"
+                    current_location = f"{obj_name}@{current_addr:#x}"
+                else:
+                    current_location = "terminated"
+                logger.info("Seed coverage progress: seed %d/%d (%s), %d steps on seed, "
+                            "%d total steps, %d edges from completed seeds, current %s, "
+                            "peak RSS %d MB, %.1fs elapsed",
+                            seed_number, len(states), seed_name, steps, total_steps, len(edges),
+                            current_location, peak_rss_mb(), now - trace_started)
+                last_report = now
         for s in sm.active + sm.deadended:
             edges |= _edges(s)
+    logger.info("Seed coverage complete: %d seeds, %d steps, %d unique edges, "
+                "peak RSS %d MB, %.1fs elapsed",
+                len(states), total_steps, len(edges), peak_rss_mb(), time.monotonic() - trace_started)
     return edges
 
 
@@ -522,7 +567,8 @@ def explore(binary_path: str, argv: list[str], seed_files: list[str], strategy: 
         An ExplorationResult object containing the results of the exploration.
     """
     rng = random.Random(seed)
-    p = angr.Project(binary_path, auto_load_libs=True, load_debug_info=True)
+    # Exploration uses control-flow addresses, not source mappings; parsing DWARF for each ELF is costly.
+    p = angr.Project(binary_path, auto_load_libs=True, load_debug_info=False)
     actual_argv = [arg.replace("{SYMBOLIC_FILE_PATH}", SYMBOLIC_FS_PATH) for arg in argv]
 
     timeout_ms = int(solver_timeout * 1000) if solver_timeout else None
@@ -530,7 +576,8 @@ def explore(binary_path: str, argv: list[str], seed_files: list[str], strategy: 
     initial_states = [create_seeded_state(p, actual_argv, f, timeout_ms) for f in seed_files]
     seed_edges = None
     if seed_coverage_filter:
-        seed_edges = trace_seed_edges(p, initial_states, max_steps)
+        seed_edges = trace_seed_edges(p, initial_states, max_steps, actual_argv=actual_argv,
+                                      solver_timeout_ms=timeout_ms)
         print(f"[*] The seeds cover {len(seed_edges)} edges; flips toward those are skipped")
     flipper = SeedFlipper(seed_edges=seed_edges, max_flips_per_edge=max_flips_per_edge, project=p,
                           solver_timeout_ms=timeout_ms)
@@ -678,6 +725,9 @@ def main():
     from ..corpus.coverage import setup, compile
     from ...utils.vars import LavaPaths
 
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s",
+                        datefmt="%Y-%m-%d %H:%M:%S")
+    logger.setLevel(logging.INFO)
     parser = argparse.ArgumentParser(description="Generate new inputs for a LAVA project with concolic execution "
                                                  "(KLEE random-path search).")
     parser.add_argument("--project", "-p", required=True, dest="project_name", help="Provide the LAVA project name")
