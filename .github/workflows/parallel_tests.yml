@@ -46,6 +46,9 @@ jobs:
       - name: Install DUASan regression database tools
         run: sudo apt-get -y install --no-install-recommends postgresql
 
+      - name: Install AFL and LLVM coverage test tools
+        run: sudo apt-get -y install --no-install-recommends afl++ clang-14 llvm-14 libclang-common-14-dev
+
       - name: Create Debian Package
         run: |
           cmake -B"./tools/build" \

@@ -234,6 +234,25 @@ def _seed_file(workdir: str, size: int) -> str:
 
 
 @unittest.skipIf(SKIP is not None, SKIP or "")
+class SeedFlipperTargetCache(unittest.TestCase):
+    def test_in_target_caches_true_and_false_lookups(self):
+        from unittest.mock import Mock
+        from pyroclastic.magmalyze.concolic.angr_concolic_explore import SeedFlipper
+
+        main_object = object()
+        for resolved_object, expected in ((main_object, True), (None, False)):
+            with self.subTest(expected=expected):
+                project = Mock()
+                project.loader.main_object = main_object
+                project.loader.find_object_containing.return_value = resolved_object
+                flipper = SeedFlipper(project=project)
+
+                self.assertEqual(flipper.in_target(0x1000), expected)
+                self.assertEqual(flipper.in_target(0x1000), expected)
+                project.loader.find_object_containing.assert_called_once_with(0x1000)
+
+
+@unittest.skipIf(SKIP is not None, SKIP or "")
 class ConcolicExploration(unittest.TestCase):
     """
     Concolic exploration: every input byte symbolic, preconstrained to a
@@ -266,6 +285,87 @@ class ConcolicExploration(unittest.TestCase):
         # The seed's own path is one of them, and a 256-leaf tree needs exactly 255 flips
         self.assertIn("LLLLLLLL", self.paths)
         self.assertEqual(len(self.full.flips), 255)
+
+    def test_seed_edge_trace_matches_preconstrained_replay(self):
+        import angr
+        from pyroclastic.magmalyze.concolic.angr_concolic_explore import (
+            SYMBOLIC_FS_PATH, _edges, create_seeded_state, trace_seed_edges
+        )
+
+        actual_argv = [arg.replace("{SYMBOLIC_FILE_PATH}", SYMBOLIC_FS_PATH) for arg in self.argv]
+        seed_file = _seed_file(self.workdir, 8)
+        project = angr.Project(self.binary, auto_load_libs=True, load_debug_info=False)
+        state = create_seeded_state(project, actual_argv, seed_file)
+        reference = project.factory.simulation_manager(state.copy())
+        for _ in range(500):
+            if not reference.active:
+                break
+            reference.step()
+        expected = set()
+        for path_state in reference.active + reference.deadended:
+            expected |= _edges(path_state)
+
+        trace_summary = []
+        actual = trace_seed_edges(
+            project,
+            [state],
+            max_steps=500,
+            actual_argv=actual_argv,
+            on_seed_complete=lambda name, edges, steps, elapsed: trace_summary.append(
+                (name, edges, steps, elapsed)
+            ),
+        )
+        self.assertEqual(actual, expected)
+        self.assertEqual(trace_summary[0][0], os.path.basename(seed_file))
+        self.assertEqual(trace_summary[0][1], expected)
+        self.assertGreater(trace_summary[0][2], 0)
+        self.assertLessEqual(trace_summary[0][2], 500)
+        self.assertGreaterEqual(trace_summary[0][3], 0)
+
+    def test_explore_uses_cached_seed_edges_without_replaying(self):
+        from unittest.mock import patch
+        from pathlib import Path
+
+        import angr
+        from pyroclastic.magmalyze.concolic import angr_concolic_explore as ace
+        from pyroclastic.magmalyze.corpus.seed_coverage import (
+            _cache_path, _write_json_atomic, project_fingerprint,
+        )
+        from pyroclastic.magmalyze.corpus.seed_minimize import sha256
+
+        seed_file = _seed_file(self.workdir, 8)
+        actual_argv = [arg.replace("{SYMBOLIC_FILE_PATH}", ace.SYMBOLIC_FS_PATH) for arg in self.argv]
+        project = angr.Project(self.binary, auto_load_libs=True, load_debug_info=False)
+        fingerprint = project_fingerprint(project, actual_argv, 1, 30000)
+        digest = sha256(Path(seed_file))
+        cache_root = os.path.join(self.workdir, "seed_edges")
+        _write_json_atomic(
+            _cache_path(Path(cache_root), fingerprint, digest),
+            {
+                "fingerprint": fingerprint,
+                "seed_sha256": digest,
+                "edge_count": 0,
+                "edges": [],
+                "steps": 500,
+                "elapsed_seconds": 0.1,
+                "process_peak_rss_mb_at_trace": 1,
+            },
+        )
+
+        with patch.object(ace, "trace_seed_edges", side_effect=AssertionError("replayed seed")):
+            result = self.explore(
+                self.binary,
+                self.argv,
+                [seed_file],
+                strategy="klee",
+                seed=SEED,
+                max_steps=1,
+                seed_edges_dir=cache_root,
+                output_dirs=(os.path.join(self.workdir, "cached-out"),),
+                strict=True,
+            )
+
+        self.assertIsNone(result.error)
 
     def test_inputs_replay_on_the_real_binary(self):
         replay = os.path.join(self.workdir, "replay.bin")

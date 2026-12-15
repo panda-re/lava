@@ -95,6 +95,7 @@ lava-verify = "pyroclastic.inject.verify_build:main"
 # Used for getting new seeds for deeper bug injection
 lava-coverage = "pyroclastic.magmalyze.corpus.coverage:main"
 lava-seed-minimize = "pyroclastic.magmalyze.corpus.seed_minimize:main"
+lava-seed-coverage = "pyroclastic.magmalyze.corpus.seed_coverage:main"
 magmalyze = "pyroclastic.magmalyze.concolic.angr_concolic_explore:main"
 magmalyze-demo = "pyroclastic.magmalyze.concolic.explore_demo:main"
 # Mostly used for Testing the Tainting

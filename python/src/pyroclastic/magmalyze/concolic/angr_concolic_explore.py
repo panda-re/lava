@@ -19,9 +19,13 @@ from angr.exploration_techniques import ExplorationTechnique
 from angr.sim_manager import SimulationManager
 # https://github.com/angr/angr/blob/9fa64a7ce22a4ca3f43e159cb4a831ce586a3241/angr/sim_state.py#L60
 from angr.sim_state import SimState
+from pathlib import Path
 from .ptree import BranchPath, PTree, PTreeNode
+from ..corpus.coverage import setup, compile
+from ..corpus.seed_minimize import seed_inventory
+from ..corpus.seed_coverage import Edge, load_seed_edges
+from ...utils.vars import LavaPaths
 
-Edge: TypeAlias = tuple[int, int]  # Source and destination block addresses.
 Selection: TypeAlias = tuple[int, BranchPath]  # Step number and selected path.
 FlippedState: TypeAlias = tuple[SimState, bytes, Edge]
 
@@ -103,6 +107,7 @@ class SeedFlipper:
         self.max_flips_per_edge = max_flips_per_edge
         self.project = project
         self.solver_timeout_ms = solver_timeout_ms
+        self._in_target_cache: dict[int, bool] = {}
         self.flip_counts: dict[Edge, int] = {}
         self.skipped = 0
         self.timed_out = 0
@@ -115,13 +120,18 @@ class SeedFlipper:
         """
         if self.project is None:
             return True
+        if addr in self._in_target_cache:
+            return self._in_target_cache[addr]
         obj = self.project.loader.find_object_containing(addr)
         if obj is None:
-            return False
-        if obj is self.project.loader.main_object:
-            return True
-        path = getattr(obj, "binary", None)
-        return bool(path) and not os.path.realpath(path).startswith(self.SYSTEM_PREFIXES)
+            in_target = False
+        elif obj is self.project.loader.main_object:
+            in_target = True
+        else:
+            path = getattr(obj, "binary", None)
+            in_target = bool(path) and not os.path.realpath(path).startswith(self.SYSTEM_PREFIXES)
+        self._in_target_cache[addr] = in_target
+        return in_target
 
     def flip(self, unsat_states: list[SimState]) -> list[FlippedState]:
         flipped_states: list[FlippedState] = []
@@ -418,8 +428,18 @@ def create_seeded_state(project: angr.Project, actual_argv: list[str], input_fil
     """
     with open(input_file_path, 'rb') as fd:
         concrete = fd.read() or b"\x00"
-    sym = claripy.BVS(f'sym_{os.path.basename(input_file_path)}', len(concrete) * 8)
-    simfile = angr.SimFile(SYMBOLIC_FS_PATH, content=sym, size=len(concrete))
+    state = _create_input_state(project, actual_argv, concrete, os.path.basename(input_file_path),
+                                solver_timeout_ms, symbolic_input=True)
+    print(f"[*] State Initialized: {os.path.basename(input_file_path)} ({len(concrete)} bytes, "
+          f"all symbolic, preconstrained to the seed)")
+    return state
+
+
+def _create_input_state(project: angr.Project, actual_argv: list[str], concrete: bytes, input_name: str,
+                        solver_timeout_ms: Optional[int], symbolic_input: bool) -> SimState:
+    content = (claripy.BVS(f'sym_{input_name}', len(concrete) * 8) if symbolic_input
+               else claripy.BVV(concrete))
+    simfile = angr.SimFile(SYMBOLIC_FS_PATH, content=content, size=len(concrete))
     state = project.factory.full_init_state(
         args=actual_argv,
         fs={SYMBOLIC_FS_PATH: simfile},
@@ -429,34 +449,78 @@ def create_seeded_state(project: angr.Project, actual_argv: list[str], input_fil
         }
     )
     set_solver_timeout(state, solver_timeout_ms)
-    state.preconstrainer.preconstrain(claripy.BVV(concrete), sym)
-    state.globals['sym_content'] = sym
-    state.globals['origin_seed'] = os.path.basename(input_file_path)
-    print(f"[*] State Initialized: {os.path.basename(input_file_path)} ({len(concrete)} bytes, "
-          f"all symbolic, preconstrained to the seed)")
+    if symbolic_input:
+        state.preconstrainer.preconstrain(claripy.BVV(concrete), content)
+    state.globals['sym_content'] = content
+    state.globals['origin_seed'] = input_name
     return state
 
 
-def trace_seed_edges(project: angr.Project, states: list[SimState], max_steps: Optional[int] = None) -> set[Edge]:
+class SeedTraceTimeout(TimeoutError):
+    """The wall-clock deadline expired before a seed trace finished."""
+
+
+def trace_seed_edges(project: angr.Project, states: list[SimState], max_steps: Optional[int] = None, *,
+                     actual_argv: list[str], solver_timeout_ms: Optional[int] = None,
+                     on_seed_complete: Optional[Callable[[str, set[Edge], int, float], None]] = None,
+                     deadline: Optional[float] = None) -> set[Edge]:
     """
-    Run each seeded state along its seed's own path (preconstrained, so it doesn't fork) and
-    return the union of edges they cover. This is what the seed set already reaches.
+    Replay each seed as concrete input and return the union of edges it covers.
     Args:
         project: The angr Project for the binary under test.
         states: A list of seeded SimStates to trace.
         max_steps: Optional maximum number of steps to take per state; None = run until termination.
+        actual_argv: The command line to run, with the symbolic file path in place.
+        solver_timeout_ms: Per-query solver timeout in milliseconds.
+        on_seed_complete: Optional callback receiving each seed's name, edges, steps, and replay time.
+        deadline: Optional absolute deadline on the monotonic clock.
     Returns:
         A set of edges (source address, target address) covered by the seed inputs.
     """
-    edges = set()
-    for state in states:
-        sm = project.factory.simulation_manager(state.copy())
+    edges: set[Edge] = set()
+    trace_started = time.monotonic()
+    last_report = trace_started
+    total_steps = 0
+    logger.info("Tracing seed coverage for %d seeds", len(states))
+    for seed_number, state in enumerate(states, start=1):
+        seed_name = state.globals.get('origin_seed', 'unknown')
+        logger.info("Tracing seed %d/%d: %s", seed_number, len(states), seed_name)
+        seed_started = time.monotonic()
+        concrete = state.solver.eval(state.globals['sym_content'], cast_to=bytes)
+        replay_state = _create_input_state(project, actual_argv, concrete, seed_name,
+                                           solver_timeout_ms, symbolic_input=False)
+        sm = project.factory.simulation_manager(replay_state)
         steps = 0
         while sm.active and (max_steps is None or steps < max_steps):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise SeedTraceTimeout(seed_name)
             sm.step()
             steps += 1
+            total_steps += 1
+            now = time.monotonic()
+            if now - last_report >= 30:
+                if sm.active:
+                    current_addr = sm.active[0].addr
+                    obj = project.loader.find_object_containing(current_addr)
+                    obj_name = os.path.basename(getattr(obj, "binary", "") or "") or "unknown"
+                    current_location = f"{obj_name}@{current_addr:#x}"
+                else:
+                    current_location = "terminated"
+                logger.info("Seed coverage progress: seed %d/%d (%s), %d steps on seed, "
+                            "%d total steps, %d edges from completed seeds, current %s, "
+                            "peak RSS %d MB, %.1fs elapsed",
+                            seed_number, len(states), seed_name, steps, total_steps, len(edges),
+                            current_location, peak_rss_mb(), now - trace_started)
+                last_report = now
+        seed_edges: set[Edge] = set()
         for s in sm.active + sm.deadended:
-            edges |= _edges(s)
+            seed_edges |= _edges(s)
+        edges |= seed_edges
+        if on_seed_complete is not None:
+            on_seed_complete(seed_name, seed_edges, steps, time.monotonic() - seed_started)
+    logger.info("Seed coverage complete: %d seeds, %d steps, %d unique edges, "
+                "peak RSS %d MB, %.1fs elapsed",
+                len(states), total_steps, len(edges), peak_rss_mb(), time.monotonic() - trace_started)
     return edges
 
 
@@ -484,7 +548,7 @@ def explore(binary_path: str, argv: list[str], seed_files: list[str], strategy: 
             max_flips_per_edge: Optional[int] = 4, seed_coverage_filter: bool = True,
             max_live_states: Optional[int] = None, output_dirs: tuple[str, ...] = (),
             solver_timeout: Optional[float] = DEFAULT_SOLVER_TIMEOUT,
-            strict: bool = False) -> ExplorationResult:
+            strict: bool = False, seed_edges_dir: Optional[str] = None) -> ExplorationResult:
     """
     Concolic exploration of binary_path from seed_files: every input byte
     symbolic, preconstrained to each seed, so runs follow real paths; each input-dependent
@@ -518,20 +582,28 @@ def explore(binary_path: str, argv: list[str], seed_files: list[str], strategy: 
         output_dirs: A tuple of directories to write output files to.
         solver_timeout: Optional timeout for each solver query in seconds; None = claripy's default.
         strict: Whether to re-raise exceptions instead of logging them.
+        seed_edges_dir: Optional directory containing precomputed per-seed edge coverage.
     Returns:
         An ExplorationResult object containing the results of the exploration.
     """
     rng = random.Random(seed)
-    p = angr.Project(binary_path, auto_load_libs=True, load_debug_info=True)
+    # Exploration uses control-flow addresses, not source mappings; parsing DWARF for each ELF is costly.
+    p = angr.Project(binary_path, auto_load_libs=True, load_debug_info=False)
     actual_argv = [arg.replace("{SYMBOLIC_FILE_PATH}", SYMBOLIC_FS_PATH) for arg in argv]
 
     timeout_ms = int(solver_timeout * 1000) if solver_timeout else None
+    seed_edges = None
+    if seed_coverage_filter and seed_edges_dir is not None:
+        seed_edges = load_seed_edges(seed_edges_dir, p, actual_argv, seed_files, max_steps, timeout_ms)
+
     print(f"[*] Initializing fleet with {len(seed_files)} seeds...")
     initial_states = [create_seeded_state(p, actual_argv, f, timeout_ms) for f in seed_files]
-    seed_edges = None
     if seed_coverage_filter:
-        seed_edges = trace_seed_edges(p, initial_states, max_steps)
-        print(f"[*] The seeds cover {len(seed_edges)} edges; flips toward those are skipped")
+        if seed_edges is None:
+            seed_edges = trace_seed_edges(p, initial_states, max_steps, actual_argv=actual_argv,
+                                          solver_timeout_ms=timeout_ms)
+        cache_label = "cached " if seed_edges_dir is not None else ""
+        print(f"[*] The seeds cover {len(seed_edges)} {cache_label}edges; flips toward those are skipped")
     flipper = SeedFlipper(seed_edges=seed_edges, max_flips_per_edge=max_flips_per_edge, project=p,
                           solver_timeout_ms=timeout_ms)
     sm = p.factory.simulation_manager(initial_states, save_unsat=True)
@@ -617,11 +689,12 @@ def perform_batch_concolic_exploration(project_paths, timeout: int = 3600, strat
                                        max_live_states: Optional[int] = None,
                                        seeds_dir: Optional[str] = None,
                                        output_dir: Optional[str] = None,
-                                       solver_timeout: Optional[float] = DEFAULT_SOLVER_TIMEOUT) -> ExplorationResult:
+                                       solver_timeout: Optional[float] = DEFAULT_SOLVER_TIMEOUT,
+                                       seed_edges_dir: Optional[str] = None) -> ExplorationResult:
     """
-    Explore a LAVA project's built binary. Seeds come from seeds_dir, or by default the copy of
-    the project's inputs/ next to the build. New inputs go to output_dir, or by default next to
-    those seeds plus a backup in <config_dir>/generated_inputs.
+    Explore a LAVA project's built binary. Seeds come from seeds_dir, or by default seed-min
+    when present and otherwise the copy of inputs/ next to the build. New inputs go to output_dir,
+    or by default next to those seeds plus a backup in <config_dir>/generated_inputs.
     Args:
         project_paths: The LavaPaths object for the project.
         timeout: Maximum time in seconds to run the exploration (default 3600).
@@ -634,6 +707,7 @@ def perform_batch_concolic_exploration(project_paths, timeout: int = 3600, strat
         seeds_dir: Optional directory to read seed inputs from (default None, use project's inputs/).
         output_dir: Optional directory to write generated inputs to (default None, use project's config directory).
         solver_timeout: Optional timeout for each solver query in seconds (default 30).
+        seed_edges_dir: Optional root for the precomputed seed edge cache.
     Returns:
         An ExplorationResult object containing the results of the exploration.
     """
@@ -643,24 +717,36 @@ def perform_batch_concolic_exploration(project_paths, timeout: int = 3600, strat
     ).strip()
     argv_template = shlex.split(full_cmd_str)
 
-    inputs_directory = seeds_dir or project_paths.generate_directory_inputs_path
+    minimized_seeds = Path(project_paths.config_dir) / "seed-min"
+    if seeds_dir is not None:
+        inputs_directory = seeds_dir
+    elif minimized_seeds.is_dir():
+        inputs_directory = str(minimized_seeds)
+        print(f"[*] Using minimized seed corpus: {inputs_directory}")
+    else:
+        inputs_directory = project_paths.generate_directory_inputs_path
     seed_files: list[str] = []
-    if os.path.isdir(inputs_directory):
-        # Everything in the directory is a seed, except this tool's own log and temp files
-        seed_files = sorted(os.path.join(inputs_directory, f) for f in os.listdir(inputs_directory)
-                            if os.path.isfile(os.path.join(inputs_directory, f))
-                            and f != "generated_inputs.jsonl" and not f.endswith(".tmp"))
+    if inputs_directory and os.path.isdir(inputs_directory):
+        seed_files = [
+            os.path.join(inputs_directory, seed["path"])
+            for seed in seed_inventory(Path(inputs_directory))
+            if seed["path"] != "generated_inputs.jsonl" and not seed["path"].endswith(".tmp")
+        ]
     if not seed_files:
         raise RuntimeError(f"No input files found in {inputs_directory}")
 
     if output_dir:
         output_dirs = (output_dir,)
+    elif Path(inputs_directory).resolve() == minimized_seeds.resolve():
+        output_dirs = (os.path.join(project_paths.config["config_dir"], "generated_inputs"),)
     else:
         output_dirs = (inputs_directory, os.path.join(project_paths.config['config_dir'], 'generated_inputs'))
     result = explore(argv_template[0], argv_template, seed_files, strategy=strategy, seed=seed,
                      max_steps=max_steps, timeout=timeout, max_flips_per_edge=max_flips_per_edge,
                      seed_coverage_filter=seed_coverage_filter, max_live_states=max_live_states,
-                     output_dirs=output_dirs, solver_timeout=solver_timeout)
+                     output_dirs=output_dirs, solver_timeout=solver_timeout,
+                     seed_edges_dir=seed_edges_dir or os.path.join(project_paths.generate_project_root_directory,
+                                                                   "seed_edges"))
 
     print("\n" + "=" * 40)
     print("      PATH DISCOVERY TRACE")
@@ -675,9 +761,9 @@ def perform_batch_concolic_exploration(project_paths, timeout: int = 3600, strat
 
 
 def main():
-    from ..corpus.coverage import setup, compile
-    from ...utils.vars import LavaPaths
-
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s",
+                        datefmt="%Y-%m-%d %H:%M:%S")
+    logger.setLevel(logging.INFO)
     parser = argparse.ArgumentParser(description="Generate new inputs for a LAVA project with concolic execution "
                                                  "(KLEE random-path search).")
     parser.add_argument("--project", "-p", required=True, dest="project_name", help="Provide the LAVA project name")
@@ -697,6 +783,8 @@ def main():
     parser.add_argument("--seeds-dir", default=None,
                         help="read seeds from here instead of the project's inputs/ (e.g. to add an "
                              "earlier run's outputs)")
+    parser.add_argument("--seed-edges-dir", default=None,
+                        help="read precomputed seed edge coverage from here (default: target_generation/<project>/seed_edges)")
     parser.add_argument("--output-dir", default=None,
                         help="write new inputs only here (give each SLURM task its own)")
     parser.add_argument("--no-build", action="store_true",
@@ -707,6 +795,10 @@ def main():
     args = parser.parse_args()
     if args.build_only and args.no_build:
         parser.error("--build-only and --no-build cannot be combined")
+    if args.seeds_dir is not None:
+        args.seeds_dir = os.path.abspath(args.seeds_dir)
+    if args.seed_edges_dir is not None:
+        args.seed_edges_dir = os.path.abspath(args.seed_edges_dir)
     lava_paths = LavaPaths(args)
     if args.no_build:
         install_dir = lava_paths.generate_project_root_unpacked_tar_directory / "lava-install"
@@ -734,6 +826,7 @@ def main():
         solver_timeout=args.solver_timeout or None,
         seeds_dir=args.seeds_dir,
         output_dir=args.output_dir,
+        seed_edges_dir=args.seed_edges_dir,
     )
 
 
