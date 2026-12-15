@@ -3,6 +3,7 @@ import yaml
 import json
 from typing import Dict, List, Any
 from ..utils.vars import LavaPaths
+from ..utils.database_types import FnInstrumentation, LavaDatabase
 
 
 def parse_fundecl(fd: dict):
@@ -117,9 +118,6 @@ def analysis(output_file: str, inputs: list[str], project_config: dict, ignore_f
             for fn_name, call_objects in calls.items()
         }
     }
-
-    with open("getfns.json", "w") as f:
-        json.dump(export_data, f, indent=4)
 
     """
     First analysis.
@@ -276,11 +274,23 @@ def analysis(output_file: str, inputs: list[str], project_config: dict, ignore_f
             print(f"Instrumenting fun [{name}]")
 
     banned_functions = project_config.get("df_fn_blacklist", [])
+    whitelist = [
+        f"NOFILENAME df {name}"
+        for name in sorted(instr_judgement)
+        if instr_judgement[name] == OKI and name not in banned_functions
+    ]
     with open(output_file, "w") as f:
-        for name in sorted(instr_judgement.keys()):
-            if instr_judgement[name] == OKI:
-                if name not in banned_functions:
-                    f.write(f"NOFILENAME df {name}\n")
+        if whitelist:
+            f.write("\n".join(whitelist) + "\n")
+
+    with LavaDatabase(project_config) as db:
+        artifact = db.session.query(FnInstrumentation).first()
+        if artifact is None:
+            artifact = FnInstrumentation()
+        artifact.fninstr = "\n".join(whitelist) + ("\n" if whitelist else "")
+        artifact.getfns_json = json.dumps(export_data, indent=4)
+        db.session.add(artifact)
+        db.session.commit()
 
 
 if __name__ == "__main__":

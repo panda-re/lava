@@ -69,8 +69,40 @@ def test_implicit_cpp_constructor_can_have_a_point_source_range():
 
 
 def test_cpp_analysis_skips_implicit_records_and_handles_unknown_callers(tmp_path, monkeypatch):
+    import json
     import yaml
-    from pyroclastic.add_queries.fninstr import analysis
+    from types import SimpleNamespace
+    import pyroclastic.add_queries.fninstr as fninstr
+    from pyroclastic.utils.database_types import FnInstrumentation
+
+    artifacts = []
+
+    class FakeSession:
+        def query(self, model):
+            assert model is FnInstrumentation
+            return SimpleNamespace(first=lambda: artifacts[0] if artifacts else None)
+
+        def add(self, artifact):
+            artifacts.append(artifact)
+
+        def commit(self):
+            pass
+
+        def close(self):
+            pass
+
+    class FakeDatabase:
+        def __init__(self):
+            self.session = FakeSession()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+    database = FakeDatabase()
+    monkeypatch.setattr(fninstr, 'LavaDatabase', lambda _config: database)
     monkeypatch.chdir(tmp_path)
     declaration = {'ret_type': 'int', 'params': None}
     records = [
@@ -87,5 +119,13 @@ def test_cpp_analysis_skips_implicit_records_and_handles_unknown_callers(tmp_pat
     manifest = tmp_path / 'harness.cc.fn'
     manifest.write_text(yaml.safe_dump(records))
     output = tmp_path / 'fninstr'
-    analysis(str(output), [str(manifest)], {'debug': False})
+    fninstr.analysis(str(output), [str(manifest)], {'debug': False})
     assert output.read_text() == 'NOFILENAME df harness\n'
+    assert len(artifacts) == 1
+    assert artifacts[0].fninstr == output.read_text()
+    assert json.loads(artifacts[0].getfns_json) == {
+        'fundefs': ['harness', 'helper'],
+        'fpas': [],
+        'calls': {'helper': ['Unknown']},
+    }
+    assert not (tmp_path / 'getfns.json').exists()

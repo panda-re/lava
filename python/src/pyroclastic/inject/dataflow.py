@@ -1,25 +1,25 @@
-import json
 from ..utils.database_types import LavaDatabase, CallTrace, Bug, BugKind
 
 
-def genFnTraceHelper(db: LavaDatabase, bug_list: list[int], function_whitelist: str, combined_json: str):
+def genFnTraceHelper(db: LavaDatabase, bug_list: list[int], function_whitelist: str,
+                     combined_functions: dict):
     """
     TODO: Technically could be broken! addvar technically is now enforced automatically.
     Append fake-output-dataflow directives for selected unused-stack bugs.
 
     ``bug_list`` contains Bug IDs, not ORM objects. Only
     BUG_CHAFF_STACK_UNUSED rows are used. Walk each bug.execution.calltrace
-    from the innermost frame outward, using combined_json's function
-    definitions (fundefs), functions whose addresses are taken (fpas), and
-    callee-to-callers map (calls). Stop at a missing definition or an
+    from the innermost frame outward, using the function definitions (fundefs),
+    functions whose addresses are taken (fpas), and callee-to-callers map
+    (calls) generated during add-queries. Stop at a missing definition or an
     address-taken function, whose signature cannot safely be changed.
 
     Emit ``NOFILENAME df NAME`` for frames needing a data_flow parameter,
     ``root`` for the outer boundary allocating its backing local, and
     ``addvar`` for the innermost frame requesting dummy stack locals. Other
     static callers of df functions also receive root entries. With no usable
-    trace, request root and addvar for main. Append to the existing file;
-    entries are neither deduplicated nor removed between injection runs.
+    trace, request root and addvar for main. Append to the supplied whitelist;
+    the caller owns its temporary-file lifecycle.
 
     This prepares the caller-chain disguise for unused-variable overwrites
     in Chaff Bugs sections IV-C2 / V-C1 (Figure 6). The actual overwrite and
@@ -32,12 +32,9 @@ def genFnTraceHelper(db: LavaDatabase, bug_list: list[int], function_whitelist: 
     A root-only caller also fails CallExprArgAdditionHandler's df whitelist
     check, so these directives alone do not ensure complete call rewriting.
     """
-    with open(combined_json, "r") as f:
-        raw_data = json.load(f)
-
-    fundefs = raw_data["fundefs"]  # Now a flat list of strings
-    fpas = raw_data["fpas"]  # Now a flat list of strings
-    calls = raw_data["calls"]  # Now a dict mapping: { "fn_name": ["caller1", "caller2"] }
+    fundefs = combined_functions["fundefs"]
+    fpas = combined_functions["fpas"]
+    calls = combined_functions["calls"]
 
     function_dataflow = []
     function_root = []
@@ -61,8 +58,8 @@ def genFnTraceHelper(db: LavaDatabase, bug_list: list[int], function_whitelist: 
                 likely_root = function
             else:
                 # Truncate the CallTrace when function pointer call is found
-                if not likely_root:  
-                    likely_root = function  # Set End-of-dataflow it's fnptr
+                if not likely_root:
+                    likely_root = function
                 break
 
         if likely_root:
@@ -71,7 +68,7 @@ def genFnTraceHelper(db: LavaDatabase, bug_list: list[int], function_whitelist: 
             function_root.append("main")
             function_end.append("main")
 
-    # Fixup dataflow arg list From other callers
+    # Fixup dataflow arg list from other callers.
     for function in function_dataflow:
         if function in calls:
             for containing_function in calls[function]:

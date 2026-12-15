@@ -85,6 +85,11 @@ class TestSchema(unittest.TestCase):
 
         self.assertEqual(len(mismatches), 0, "\n" + "\n".join(mismatches))
 
+    def test_function_instrumentation_artifact_columns(self):
+        table = database_types.FnInstrumentation.__table__
+        self.assertEqual(table.name, 'fn_instrumentation')
+        self.assertEqual(set(table.columns.keys()), {'id', 'fninstr', 'getfns_json'})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -255,6 +255,16 @@ struct FileTaint {
     }
 };
 
+#pragma db object table("fn_instrumentation")
+struct FnInstrumentation {
+#pragma db id auto
+    uint64_t id;
+#pragma db type("TEXT") not_null
+    std::string fninstr;
+#pragma db type("TEXT") not_null
+    std::string getfns_json;
+};
+
 #pragma db object
 struct LabelSet {
 #pragma db id auto

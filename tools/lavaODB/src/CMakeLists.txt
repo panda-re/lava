@@ -4,6 +4,7 @@ set(PYTHON_TEST ${CMAKE_CURRENT_SOURCE_DIR}/../../../python/tests)
 
 # Ensure folders exist
 file(MAKE_DIRECTORY ${GENERATED})
+file(MAKE_DIRECTORY ${PYTHON_DATA})
 
 # --- STEP 1: PROTOBUF GENERATION ---
 set(PROTO_HXX "${GENERATED}/lava.pb.h")

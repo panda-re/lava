@@ -186,15 +186,16 @@ jobs:
       run: |
         echo "localhost:5432:*:${POSTGRES_USER}:${POSTGRES_PASSWORD}" > ~/.pgpass
         chmod 600 ~/.pgpass
+
+        # Create the schema before add-queries persists function artifacts.
+        python3 -m coverage run -m pyroclastic.lava -c toy
+
         # Adding Queries
         python3 -m coverage run -m pyroclastic.lava -q toy
-        
+
         # Making Binary to run in PANDA
         python3 -m coverage run -m pyroclastic.lava -m toy
         
-        # Create the database
-        python3 -m coverage run -m pyroclastic.lava -c toy
-
         # Downloaded JSON is already converted; parse it without starting PANDA.
         if [ "$USE_PRECOMPUTED_PLOG" = "true" ]; then
           python3 -m coverage run -m pyroclastic.taint.bug_mining --parse -p toy

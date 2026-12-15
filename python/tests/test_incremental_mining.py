@@ -265,21 +265,31 @@ def test_chaff_injection_uses_the_selected_execution_call_stack(tmp_path):
     from types import SimpleNamespace
     from pyroclastic.inject.dataflow import genFnTraceHelper
     from pyroclastic.utils.database_types import Bug, CallTrace
-    bugs = [SimpleNamespace(atp=1, execution=SimpleNamespace(calltrace=[11])),
-            SimpleNamespace(atp=1, execution=SimpleNamespace(calltrace=[22]))]
-    traces = {11: SimpleNamespace(caller='target!first'), 22: SimpleNamespace(caller='target!second')}
+    bugs = [SimpleNamespace(atp=1, execution=SimpleNamespace(calltrace=[11, 22])),
+            SimpleNamespace(atp=1, execution=SimpleNamespace(calltrace=[33]))]
+    traces = {
+        11: SimpleNamespace(caller='target!second'),
+        22: SimpleNamespace(caller='target!first'),
+        33: SimpleNamespace(caller='target!indirect'),
+    }
     bug_query = Mock()
     bug_query.filter.return_value = bug_query
     bug_query.all.return_value = bugs
     db = SimpleNamespace(session=SimpleNamespace(query=lambda model:
         bug_query if model is Bug else SimpleNamespace(get=traces.get)))
     whitelist = tmp_path / 'whitelist'
-    combined = tmp_path / 'getfns.json'
-    combined.write_text(json.dumps({'fundefs': ['first', 'second'], 'fpas': [], 'calls': {}}))
-    genFnTraceHelper(db, [1, 2], str(whitelist), str(combined))
+    whitelist.write_text('NOFILENAME df baseline\n')
+    combined = {
+        'fundefs': ['first', 'second'],
+        'fpas': ['indirect'],
+        'calls': {'first': ['static_caller']},
+    }
+    genFnTraceHelper(db, [1, 2], str(whitelist), combined)
     assert whitelist.read_text().splitlines() == [
-        'NOFILENAME root first', 'NOFILENAME root second',
-        'NOFILENAME addvar first', 'NOFILENAME addvar second']
+        'NOFILENAME df baseline',
+        'NOFILENAME df first',
+        'NOFILENAME root second', 'NOFILENAME root indirect',
+        'NOFILENAME root static_caller', 'NOFILENAME addvar first']
 
 
 @pytest.mark.parametrize('mode', ['lava1', 'lava2'])
