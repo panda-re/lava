@@ -24,6 +24,32 @@ An issue about LAVA is that bugs are only injected based on the provided inputs.
 was to investigate how to get LAVA to inject bugs outside the "main path". We utilize Angr, using KLEE's random search algorithm to get off the "main path", and plant bug in less frequently tested code. 
 This improves bug realism, as bugs are more likely to exist in sparsely tested code.
 
+### Prepare and reuse seed coverage
+
+For repeated scans, minimize the input corpus once and precompute each retained seed's Angr edge
+coverage before starting exploration:
+
+```bash
+lava-seed-minimize -p <project_name>
+lava-seed-coverage -p <project_name>
+magmalyze -p <project_name> --no-build
+```
+
+`lava-seed-coverage` reads `<config_dir>/seed-min`, reuses any valid per-seed results, and stores
+edge data under `target_generation/<project_name>/seed_edges/`. Its fingerprint includes the target
+and loaded libraries, command arguments, Angr version, and replay limits; the manifest records
+per-seed elapsed time and steps plus overall elapsed time and peak RSS. Later runs reuse the cached
+edge sets, including when the minimized corpus contains a subset of previously processed seeds.
+
+When `seed-min` exists, `magmalyze` uses it by default. If seed filtering is enabled, every seed
+must have a matching cache entry; a missing or stale entry is an error rather than an implicit,
+potentially lengthy replay. Run `lava-seed-coverage` with the same `--seeds-dir`, `--max-steps`, and
+`--solver-timeout` values as Magmalyze. To use a different corpus, pass that directory to both
+commands. The preprocessor builds the normal Magmalyze target unless `--no-build` is supplied.
+When exploring from `seed-min`, Magmalyze writes discoveries to `<config_dir>/generated_inputs`
+without modifying the minimized corpus. To include those discoveries in a later scan, stage the
+desired combined corpus and pass it to both commands with `--seeds-dir`.
+
 
 ```bash
 magmalyze -p <project_name>                                  # KLEE random-path, 1 hour
