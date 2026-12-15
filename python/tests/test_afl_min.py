@@ -121,7 +121,8 @@ def test_libxml2_afl_min_retains_llvm_coverage(tmp_path, monkeypatch):
     print(
         f"LLVM coverage: {len(original_seeds)} → {len(minimized_seeds)} seeds, "
         f"{len(original_regions)} → {len(minimized_regions)} regions "
-        f"({retained:.2%} of original regions retained) in {perf_counter() - started:.2f}s"
+        f"({retained:.2%} of original regions retained) in {perf_counter() - started:.2f}s "
+        f"Examples of lost regions: {sorted(missing)[:3]}"
     )
     assert len(missing) * 100 <= len(original_regions), (
         f"{target} lost {len(missing)}/{len(original_regions)} covered LLVM regions "

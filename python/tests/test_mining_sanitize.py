@@ -9,6 +9,7 @@ import ast
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import resource
 import subprocess
 from types import SimpleNamespace
 from typing import Optional
@@ -209,6 +210,7 @@ def test_recording_cleanup_requires_successful_conversion(tmp_path, delete_logs,
                      subprocess=SimpleNamespace(check_call=convert,
                                                 CalledProcessError=subprocess.CalledProcessError,
                                                 list2cmdline=subprocess.list2cmdline))
+    namespace['resource'] = resource
     conversion = mining_function('convert_plog_to_json', namespace)
     if conversion_fails:
         with pytest.raises(subprocess.CalledProcessError):
