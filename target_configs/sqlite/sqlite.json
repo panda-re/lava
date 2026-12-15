@@ -14,7 +14,7 @@
         "lava-driver/fuzzbench.c"
     ],
     "dataflow": false,
-    "curtail": 5000,
+    "max_inputs" : 1,
     "build_flags": {
         "CFLAGS": [
             "-DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION",

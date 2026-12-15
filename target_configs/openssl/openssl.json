@@ -12,7 +12,7 @@
         "fuzz/test-corpus.c"
     ],
     "dataflow": false,
-    "curtail": 5000,
+    "max_inputs" : 1,
     "pre_make": "make -j4 build_generated",
     "build_flags": {
         "CFLAGS": [

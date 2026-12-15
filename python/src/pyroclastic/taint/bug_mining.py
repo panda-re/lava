@@ -9,6 +9,7 @@ Second arg is an input file you want to run, under panda, to get taint info.
 import os
 import multiprocessing
 import re
+import resource
 from pathlib import Path
 from ..utils.database_types import FileTaint, LavaDatabase
 import sys
@@ -298,7 +299,10 @@ def run_taint_pipeline(project_data: dict, raw_command: Optional[str] = None, st
         panda.run()
 
         record_time = tock(start)
-        progress("bug_mining", 1, f"panda record complete {record_time} seconds for {state.guest_command}")
+        peak_rss_mib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+        progress("bug_mining", 1,
+                 f"panda record complete {record_time} seconds for {state.guest_command} "
+                 f"(worker peak RSS {peak_rss_mib:.1f} MiB)")
         sys.stdout.flush()
 
     def replay():
@@ -352,7 +356,10 @@ def run_taint_pipeline(project_data: dict, raw_command: Optional[str] = None, st
         panda.run_replay(state.recording_name)
 
         replay_time = tock(start)
-        progress("bug_mining", 1, f"taint analysis complete {replay_time} seconds for {state.guest_command}")
+        peak_rss_mib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+        progress("bug_mining", 1,
+                 f"taint analysis complete {replay_time} seconds for {state.guest_command} "
+                 f"(worker peak RSS {peak_rss_mib:.1f} MiB)")
         sys.stdout.flush()
         convert_plog_to_json()
         progress("bug_mining", 1, f"Converted JSON for {state.guest_command}")
@@ -383,7 +390,10 @@ def run_taint_pipeline(project_data: dict, raw_command: Optional[str] = None, st
             for path in (panda_log, state.recording_name + "-rr-snp", state.recording_name + "-rr-nondet.log"): 
                 Path(path).unlink(missing_ok=True)
         convert_time = tock(start)
-        progress("bug_mining", 1, f"Converted JSON in {convert_time} seconds for {state.guest_command}")
+        child_peak_rss_mib = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024
+        progress("bug_mining", 1,
+                 f"Converted JSON in {convert_time} seconds for {state.guest_command} "
+                 f"(largest completed subprocess peak RSS {child_peak_rss_mib:.1f} MiB)")
 
     def parse_replay_output():
         """

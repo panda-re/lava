@@ -12,7 +12,7 @@
         "lava-driver/fuzzbench.c"
     ],
     "dataflow": false,
-    "curtail": 5000,
+    "max_inputs" : 1,
     "pre_make": "bash \"{config_dir}/prepare.sh\" --setup-tree \"$PWD\"",
     "makefile_append": ".PHONY: fuzzbench-native\nfuzzbench-native: libpng16.la\n\t$(CC) $(CFLAGS) -c lava-driver/fuzzbench.c -o lava-driver/fuzzbench.o\n\t$(CXX) $(CXXFLAGS) -std=c++11 -I. -c contrib/oss-fuzz/libpng_read_fuzzer.cc -o libpng_read_fuzzer.o\n\t$(CXX) $(CXXFLAGS) $(LDFLAGS) libpng_read_fuzzer.o lava-driver/fuzzbench.o .libs/libpng16.a -lz -o libpng_read_fuzzer\n",
     "build_flags": {
