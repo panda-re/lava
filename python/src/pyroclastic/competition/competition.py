@@ -24,7 +24,6 @@ from sqlalchemy.orm import Query
 from ..utils.funcs import configure_project, make_and_install
 from ..inject.verify_build import extract_tarball, rebuild
 from ..inject import inject as inj
-from ..inject.dataflow import genFnTraceHelper
 from ..utils.database_types import LavaDatabase, Bug, Dua, DuaBytes, BugKind
 from ..utils.vars import LavaPaths
 from ..utils.artifacts import digest, write_json_atomic as write_json
@@ -499,7 +498,6 @@ def validate_and_reinject(
     for attempt in range(args.max_attempts):
         # Note the first iteration, will be be messy, it just injects everything it can
         # But this baseline helps on future iterations for better yield/bug placement
-        genFnTraceHelper(db, candidate_bug_ids, str(lp.project_dir / 'fninstr'), str(lp.project_dir / 'getfns.json'))
         # Borrow the same logic to inject the bug via modifying source code via Clang
         build, _, solutions = inj.inject_bugs(
             candidate_bug_ids, db, lp, lp.config, inject_options,

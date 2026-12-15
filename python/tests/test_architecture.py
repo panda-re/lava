@@ -183,6 +183,28 @@ class InjectionTargetTests(unittest.TestCase):
             inject.inject_bugs([7], self.db, SimpleNamespace(), self.project, SimpleNamespace())
         exists.assert_not_called()
 
+    def test_lavatool_uses_supplied_function_whitelist(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            (temp_path / 'logs').mkdir()
+            whitelist = temp_path / 'temporary-fninstr'
+            lp = SimpleNamespace(lava_tool='lavaTool', bugs_build=str(temp_path),
+                                 project_dir=temp_path)
+            project = {
+                'db': 'testdb', 'database': 'localhost', 'qemu': 'x86_64',
+                'command': 'target {input_file}', 'main_file': [], 'debug': False,
+                'output_dir': str(temp_path),
+            }
+            with patch.object(inject, 'run_local', return_value=(0, (b'', b''))) as run:
+                inject.run_lavatool([], lp, project, 'source.c',
+                                    function_whitelist=str(whitelist))
+            command = run.call_args.args[0]
+            self.assertIn(f'-lava-wl={whitelist}', command)
+            self.assertNotIn(f'-lava-wl={temp_path / "fninstr"}', command)
+
 
 if __name__ == '__main__':
     unittest.main()

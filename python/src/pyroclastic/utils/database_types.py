@@ -41,6 +41,14 @@ class FileTaint(Base):
         return dict(filename=str(filename), sha256=digest.hexdigest(), command=command, architecture=architecture)
 
 
+class FnInstrumentation(Base):
+    __tablename__ = 'fn_instrumentation'
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    fninstr: Mapped[str] = mapped_column(Text, nullable=False)
+    getfns_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class BuildBug(Base):
     __tablename__ = 'build_bugs'
 

@@ -8,6 +8,7 @@ import json
 import struct
 import shutil
 import platform
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Any
@@ -15,7 +16,7 @@ from typing import List, Optional, Any
 from ..utils.vars import LavaPaths
 from ..utils.funcs import get_inject_parser, read_compile_db, unpack_tar, configure_project, preprocess, run_local, make_and_install, git_addable_c_files, apply_replacements
 from sqlalchemy import delete, exists, select
-from ..utils.database_types import Bug, BuildBug, Dua, DuaBytes, SourceLval, Build, Run, BugKind, AtpKind, LavaDatabase, FileTaint
+from ..utils.database_types import Bug, BuildBug, Dua, DuaBytes, SourceLval, Build, Run, BugKind, AtpKind, LavaDatabase, FileTaint, FnInstrumentation
 from ..inject.dataflow import genFnTraceHelper
 
 start_time = time.time()
@@ -262,16 +263,26 @@ def inject_bugs(bug_list: list[int], db: LavaDatabase, lava_p : LavaPaths, proje
         print("  - {}".format(f))
 
     # Modify source code to inject the vulnerabilities using Clang
-    def modify_source(file_name: str):
+    def modify_source(file_name: str, function_whitelist: str):
         return run_lavatool(bugs_to_inject, lava_p, project, file_name, knob_trigger=arguments.knobTrigger,
-                            dataflow=dataflow, competition=competition, randseed=lavatoolseed)
+                            dataflow=dataflow, competition=competition, randseed=lavatoolseed,
+                            function_whitelist=function_whitelist)
 
     bug_solutions = {}  # Returned by lavaTool
 
-    for filename in all_files:
-        # TODO call on directories instead of each file,
-        # but still store results in bug_solutions
-        bug_solutions.update(modify_source(filename))
+    artifact = db.session.query(FnInstrumentation).first()
+    if artifact is None:
+        raise RuntimeError(
+            "Function instrumentation artifacts are missing from the database; "
+            "run the add-queries step before injection.")
+    with tempfile.TemporaryDirectory(prefix="lava-injection-") as temporary_dir:
+        function_whitelist = Path(temporary_dir) / "fninstr"
+        function_whitelist.write_text(artifact.fninstr)
+        genFnTraceHelper(db, bug_list, str(function_whitelist), json.loads(artifact.getfns_json))
+        for filename in all_files:
+            # TODO call on directories instead of each file,
+            # but still store results in bug_solutions
+            bug_solutions.update(modify_source(filename, str(function_whitelist)))
 
     clang_apply = os.path.join(project['llvm-dir'], 'bin', 'clang-apply-replacements')
     # In debug mode keep the .yaml change-description files around for inspection.
@@ -493,7 +504,7 @@ def mutate_file(unfuzzed_filename: str, fuzz_labels_list: list, new_filename: st
 # run lavatool on this file to inject any parts of this list of bugs
 def run_lavatool(bug_list: List[Bug], lp: LavaPaths, project: dict, filename: str,
                  knob_trigger: bool = False, dataflow : bool = False, competition : bool = False,
-                 randseed: int = 0) -> dict[int, list[bytes]]:
+                 randseed: int = 0, function_whitelist: str = "") -> dict[int, list[bytes]]:
     lt_debug = False
     print("Running lavaTool on [{}]...".format(filename))
     if len(bug_list) == 0:
@@ -522,8 +533,9 @@ def run_lavatool(bug_list: List[Bug], lp: LavaPaths, project: dict, filename: st
 
     # Todo either parameterize here or hardcode everywhere else
     # For now, lavaTool will only work if it has a whitelist, so we always pass this
-    fninstr = os.path.join(lp.project_dir, "fninstr")
-    cmd.append('-lava-wl=' + str(fninstr))
+    if not function_whitelist:
+        raise ValueError("A function whitelist is required to run lavaTool")
+    cmd.append('-lava-wl=' + function_whitelist)
 
     if lt_debug:
         cmd.append("-debug")
@@ -1214,12 +1226,6 @@ def main(arguments: argparse.Namespace, lp: LavaPaths):
     # obtain list of bugs to inject based on cmd-line args and consulting db
     bug_list = get_bug_list(arguments, db, allowed_bugtypes)
     validate_bug_targets(db, bug_list)
-
-    # TODO: Integrate the following lines when its time to put Chaff bugs in
-    # Write the fnwhitelist to indicate root && end of dataflow
-    function_white_list = os.path.join(project["output_dir"], "fninstr")
-    combined_functions = os.path.join(project["output_dir"], "getfns.json")
-    genFnTraceHelper(db, bug_list, function_white_list, combined_functions)
 
     # add all those bugs to the source code and check that it compiles
     # TODO use bug_solutions and make inject_bugs return solutions for single-dua bugs?
