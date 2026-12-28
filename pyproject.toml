@@ -9,6 +9,8 @@ script-files = [
     "scripts/lava-db-dump",
     "scripts/lava-db-import",
     "scripts/lava-db-setup",
+    "scripts/lava-hpc-runner.sh",
+    "scripts/lava-hpc-magmalyze-runner.sh",
     "scripts/magmalyze-smoke.sbatch",
 ]
 

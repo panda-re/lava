@@ -156,6 +156,33 @@ competition artifact. Both accept `--cache-dir` to reuse graph/coverage work.
 The run length is just `--timeout` in seconds (default 3600 = 1 hour). For a 24-hour job, give
 angr a bit less than the job's limit, and ask SLURM for SIGTERM a few minutes early as a safety
 net. One array task per (target, RNG seed):
+
+On Torch with Apptainer, the repository includes a two-job workflow. The host-side Slurm
+entrypoints submit the packaged container runner. The first job runs
+`lava-seed-minimize` followed by `lava-seed-coverage`; the second reuses the generated build and
+edge cache. Submit these batch scripts from the host checkout (Slurm cannot read a script only
+inside a SIF):
+
+```bash
+PROJECT=toy
+SEED_JOB=$(sbatch --parsable --account="$SLURM_ACCOUNT" \
+  scripts/lava-hpc-seed-prep.sbatch "$SCRATCH/lava.sif" "$PROJECT")
+SEED_JOB=${SEED_JOB%%;*}
+MAGMALYZE_JOB=$(sbatch --parsable --account="$SLURM_ACCOUNT" \
+  --dependency="afterok:$SEED_JOB" \
+  scripts/lava-hpc-magmalyze.sbatch "$SCRATCH/lava.sif" "$PROJECT" \
+  --seed 7 --max-live-states 1000)
+```
+
+Seed preparation defaults to a 12-hour seed-coverage timeout
+(`LAVA_SEED_COVERAGE_TIMEOUT` can override it) and fails if the cache is incomplete. It refuses to
+overwrite an existing `target_configs/$PROJECT/seed-min`. Magmalyze defaults to an 85,800-second
+run with `--no-build`; pass additional Magmalyze options after the project name. The batch script
+requests one CPU and 32 GiB; choose `--max-live-states` based on a short run and the requested
+memory. The host-side entrypoints are [seed prep](../../../../scripts/lava-hpc-seed-prep.sbatch)
+and [Magmalyze](../../../../scripts/lava-hpc-magmalyze.sbatch).
+
+For native Slurm environments, one array task per (target, RNG seed) can be used:
 ```bash
 #!/bin/bash
 #SBATCH --job-name=magmalyze-lcms2
