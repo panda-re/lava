@@ -270,6 +270,8 @@ def main():
 
     if args.reset:
         reset(lava_path, lava_path.config, args.force)
+    elif args.clean:
+        reset_database(lava_path, lava_path.config)
 
     if args.add_queries:
         start = tick()
@@ -283,9 +285,6 @@ def main():
 
     if args.make:
         make_panda(lava_path)
-
-    if args.clean:
-        reset_database(lava_path, lava_path.config)
 
     if args.taint:
         start = tick()

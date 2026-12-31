@@ -243,7 +243,7 @@ used in your configurations, with appropriate write permissions. Use the launche
 
 ```bash
 lava-shell --runtime podman --env-file .env lava-init
-lava-shell --runtime podman --env-file .env
+lava-shell --runtime podman --env-file .env lava -t <project>
 ```
 
 The second command opens an interactive LAVA shell. Host networking is the

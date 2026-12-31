@@ -1,3 +1,6 @@
+# Not sure why *.libs is saved when docker is used
+*.libs
+
 # Don't save files
 *.pdf
 
