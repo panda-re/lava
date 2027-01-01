@@ -9,6 +9,14 @@
 
 set -euo pipefail
 
-script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+submit_dir=${SLURM_SUBMIT_DIR:-$PWD}
+if [[ -f "$submit_dir/scripts/lava-hpc-submit.sh" ]]; then
+    script_dir="$submit_dir/scripts"
+elif [[ -f "$submit_dir/lava-hpc-submit.sh" ]]; then
+    script_dir=$submit_dir
+else
+    echo "Cannot find lava-hpc-submit.sh; submit from the LAVA checkout root or scripts/." >&2
+    exit 2
+fi
 source "$script_dir/lava-hpc-submit.sh"
 lava_hpc_submit taint "$@"
