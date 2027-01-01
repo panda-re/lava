@@ -131,7 +131,11 @@ def test_completed_inputs_skip_saved_json_and_panda(tmp_path, monkeypatch, steps
     connection.return_value.__enter__.return_value = database
     namespace = dict(Path=Path, os=os, Optional=Optional, LavaDatabase=connection,
                      validate_input_transport=Mock(),
-                     FileTaint=SimpleNamespace(identity=lambda *args: {}),
+                     FileTaint=SimpleNamespace(
+                         identity=lambda *args, **kwargs: {},
+                         find_existing=lambda session, identity, input_root:
+                             session.query(object).filter_by(**identity).first(),
+                     ),
                      subprocess=SimpleNamespace(check_output=Mock(return_value=b'source/\n')),
                      Panda=Mock(), tick=lambda: 0, tock=lambda _: 0, progress=Mock(),
                      sys=SimpleNamespace(stdout=Mock()), parse_panda_log=Mock(),

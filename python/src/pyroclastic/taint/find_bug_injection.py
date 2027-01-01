@@ -797,9 +797,16 @@ def parse_panda_log(panda_log_file: str, project_data: dict):
                         relative = guest_input.split('/lava-install/inputs/', 1)[-1]
                         if relative == guest_input:
                             relative = os.path.basename(guest_input)
-                        source = os.path.join(project_data["config_dir"], "inputs", relative)
-                        identity = FileTaint.identity(source, project_data["command"], project_data["qemu"])
-                        file_taint = db.session.query(FileTaint).filter_by(**identity).one()
+                        input_root = os.path.join(project_data["config_dir"], "inputs")
+                        source = os.path.join(input_root, relative)
+                        identity = FileTaint.identity(
+                            source, project_data["command"], project_data["qemu"], input_root
+                        )
+                        file_taint = FileTaint.find_existing(db.session, identity, input_root)
+                        if file_taint is None:
+                            raise LookupError(
+                                f"No FileTaint row found for input {identity['filename']!r}"
+                            )
                         inputs_by_guest_path[guest_input] = (file_taint.id, file_taint.complete)
                     next_input, complete = inputs_by_guest_path[guest_input]
                     if complete:

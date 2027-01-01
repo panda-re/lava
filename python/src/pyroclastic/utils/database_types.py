@@ -32,13 +32,106 @@ class FileTaint(Base):
     __table_args__ = (UniqueConstraint('filename', 'sha256', 'command', 'architecture', name='FileTaintUniq'),)
 
     @staticmethod
-    def identity(filename, command, architecture):
-        filename = Path(filename).absolute()
+    def _sha256_file(filename: Path) -> str:
         digest = hashlib.sha256()
         with filename.open('rb') as stream:
             for chunk in iter(lambda: stream.read(1024 * 1024), b''):
                 digest.update(chunk)
-        return dict(filename=str(filename), sha256=digest.hexdigest(), command=command, architecture=architecture)
+        return digest.hexdigest()
+
+    @staticmethod
+    def resolve_input_path(filename, input_root, expected_sha256=None) -> Path:
+        """Resolve a stored seed name under the local input root.
+
+        Absolute paths from older databases are mapped by their path suffix
+        below an ``inputs`` directory, and only accepted if the local file
+        content matches the stored hash.
+        """
+        root = Path(input_root).resolve()
+        stored = Path(filename)
+        if stored.is_absolute():
+            try:
+                relative = stored.resolve().relative_to(root)
+                candidates = [relative]
+            except ValueError:
+                parts = stored.parts
+                candidates = [
+                    Path(*parts[index + 1:])
+                    for index, part in enumerate(parts[:-1])
+                    if part == "inputs"
+                ]
+        else:
+            if ".." in stored.parts:
+                raise ValueError(f"Input path escapes configured input directory: {filename}")
+            candidates = [stored]
+
+        resolved = {}
+        for relative in candidates:
+            if not relative.parts or relative.is_absolute() or ".." in relative.parts:
+                continue
+            path = (root / relative).resolve()
+            try:
+                path.relative_to(root)
+            except ValueError:
+                continue
+            if not path.is_file():
+                continue
+            if expected_sha256 and FileTaint._sha256_file(path) != expected_sha256:
+                continue
+            resolved[path] = path
+
+        if len(resolved) > 1:
+            raise ValueError(
+                f"Stored input path {filename!r} matches multiple files under {root}"
+            )
+        if not resolved:
+            expected = f" with SHA-256 {expected_sha256}" if expected_sha256 else ""
+            raise FileNotFoundError(
+                f"Input {filename!r}{expected} does not resolve under {root}"
+            )
+        return next(iter(resolved.values()))
+
+    @staticmethod
+    def identity(filename, command, architecture, input_root):
+        input_root = Path(input_root).resolve()
+        path = FileTaint.resolve_input_path(filename, input_root)
+        relative_filename = path.relative_to(input_root).as_posix()
+        return dict(
+            filename=relative_filename,
+            sha256=FileTaint._sha256_file(path),
+            command=command,
+            architecture=architecture,
+        )
+
+    @staticmethod
+    def find_existing(session, identity, input_root):
+        """Find an exact identity or a matching legacy absolute-path row."""
+        exact = session.query(FileTaint).filter_by(**identity).first()
+        if exact is not None:
+            return exact
+
+        root = Path(input_root).resolve()
+        legacy_rows = session.query(FileTaint).filter_by(
+            sha256=identity["sha256"],
+            command=identity["command"],
+            architecture=identity["architecture"],
+        ).all()
+        matches = []
+        for row in legacy_rows:
+            try:
+                local_path = FileTaint.resolve_input_path(
+                    row.filename, root, expected_sha256=identity["sha256"]
+                )
+            except FileNotFoundError:
+                continue
+            if local_path.relative_to(root).as_posix() == identity["filename"]:
+                matches.append(row)
+
+        if len(matches) > 1:
+            raise ValueError(
+                f"Multiple legacy FileTaint rows match input {identity['filename']!r}"
+            )
+        return matches[0] if matches else None
 
 
 class FnInstrumentation(Base):

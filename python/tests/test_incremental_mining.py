@@ -57,6 +57,57 @@ def test_input_identity_includes_path_hash_and_command():
     assert {c.name for c in constraint.columns} == {'filename', 'sha256', 'command', 'architecture'}
 
 
+def test_input_identity_is_relative_and_stable_across_workspace_roots(tmp_path):
+    roots = [tmp_path / "server" / "inputs", tmp_path / "laptop" / "inputs"]
+    for root in roots:
+        (root / "nested").mkdir(parents=True)
+        (root / "nested" / "seed").write_bytes(b"same seed")
+        (root / "other").mkdir()
+        (root / "other" / "seed").write_bytes(b"same seed")
+
+    identities = [
+        FileTaint.identity(root / "nested" / "seed", "tool {input_file}", "x86_64", root)
+        for root in roots
+    ]
+
+    assert identities[0] == identities[1]
+    assert identities[0]["filename"] == "nested/seed"
+    other = FileTaint.identity(
+        roots[0] / "other" / "seed", "tool {input_file}", "x86_64", roots[0]
+    )
+    assert other["filename"] == "other/seed"
+    assert other["sha256"] == identities[0]["sha256"]
+
+
+def test_legacy_absolute_filetaint_is_found_after_workspace_relocation(tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    engine = create_engine("sqlite://")
+    FileTaint.__table__.create(engine)
+    input_root = tmp_path / "laptop" / "target_configs" / "toy" / "inputs"
+    seed = input_root / "nested" / "seed"
+    seed.parent.mkdir(parents=True)
+    seed.write_bytes(b"same seed")
+    identity = FileTaint.identity(seed, "tool {input_file}", "x86_64", input_root)
+    legacy = FileTaint(
+        id=1,
+        **{
+            **identity,
+            "filename": "/hpc/work/target_configs/toy/inputs/nested/seed",
+        },
+        complete=True,
+    )
+
+    with Session(engine) as session:
+        session.add(legacy)
+        session.commit()
+        found = FileTaint.find_existing(session, identity, input_root)
+        assert found is not None
+        assert found.id == 1
+        assert session.query(FileTaint).count() == 1
+
+
 def test_labelset_lookup_includes_input():
     fbi.ptr_to_labelset.clear()
     try:
@@ -113,6 +164,7 @@ def test_new_input_tracks_path_hash_and_raw_command_without_archiving(tmp_path, 
     output.mkdir()
     database = Mock()
     database.session.query.return_value.filter_by.return_value.first.return_value = None
+    database.session.query.return_value.filter_by.return_value.all.return_value = []
     project = {'config_dir': str(tmp_path), 'output_dir': str(output), 'name': 'test',
                'tarfile': 'target.tar', 'command': '{install_dir}/bin/tool --input {input_file} --flag',
                'qemu': 'i386'}
@@ -125,7 +177,7 @@ def test_new_input_tracks_path_hash_and_raw_command_without_archiving(tmp_path, 
             bug_mining.run_taint_pipeline(project)
     assert str(inline_workers[0].error) == 'stop before recording'
     row = database.session.add.call_args.args[0]
-    assert row.filename == str(source)
+    assert row.filename == 'seed with spaces'
     assert row.sha256 == hashlib.sha256(b'input').hexdigest()
     assert row.command == project['command']
     assert row.complete is False
@@ -143,8 +195,14 @@ def test_record_filters_inputs_and_parse_reuses_log_without_panda(tmp_path, monk
     output = tmp_path / 'output'
     output.mkdir()
     database = Mock()
-    database.session.query.return_value.filter_by.side_effect = lambda **identity: Mock(
-        first=lambda: Mock(complete=True) if identity['filename'].endswith('/done') else None)
+
+    def query_for_identity(**identity):
+        query = Mock()
+        query.first.return_value = Mock(complete=True) if identity.get('filename') == 'done' else None
+        query.all.return_value = []
+        return query
+
+    database.session.query.return_value.filter_by.side_effect = query_for_identity
     project = dict(config_dir=str(tmp_path), output_dir=str(output), name='test',
                    tarfile='target.tar', command='{install_dir}/bin/tool --input {input_file} --flag',
                    qemu='i386', complete_rr=False, lava_mode='lava1', delete_panda_log=False)
@@ -197,14 +255,18 @@ def test_import_marks_only_observed_inputs_complete_atomically(tmp_path, monkeyp
     FileTaint.__table__.create(engine)
     inputs = tmp_path / 'inputs'
     inputs.mkdir()
-    for key in ('one', 'two', 'unseen'):
+    (inputs / 'nested').mkdir()
+    for key in ('nested/one', 'two', 'unseen'):
         (inputs / key).write_text(key)
     with Session(engine) as session:
-        session.add_all([FileTaint(id=i, **FileTaint.identity(inputs / key, 'tool {input_file}', 'i386'), complete=False)
-                         for i, key in enumerate(('one', 'two', 'unseen'), start=1)])
+        session.add_all([FileTaint(id=i, **FileTaint.identity(
+            inputs / key, 'tool {input_file}', 'i386', inputs), complete=False)
+                         for i, key in enumerate(('nested/one', 'two', 'unseen'), start=1)])
         session.commit()
     frame = dict(fileCallee='/src/tool.c', functionNameCallee='tool!parse')
-    events = [dict(dwarf2Call=frame)] + [dict(fileTaintMatch=dict(filename='/guest/one'))] * 20 + [
+    events = [dict(dwarf2Call=frame)] + [
+        dict(fileTaintMatch=dict(filename='/guest/lava-install/inputs/nested/one'))
+    ] * 20 + [
               dict(sourceTraceId={}), dict(fileTaintMatch=dict(filename='/guest/two')),
               dict(sourceTraceId={}), dict(dwarf2Ret=frame), dict(sourceTraceId={})]
     encoded = json.dumps(events)
@@ -328,6 +390,7 @@ def test_precomputed_json_requires_explicit_parse_to_avoid_qcow_download(tmp_pat
     log.write_text('[]')
     database = Mock()
     database.session.query.return_value.filter_by.return_value.first.return_value = None
+    database.session.query.return_value.filter_by.return_value.all.return_value = []
     project = dict(config_dir=str(tmp_path), output_dir=str(output), name='test',
                    tarfile='target.tar', command='tool {input_file}', qemu='x86_64', lava_mode='lava1', delete_panda_log=False)
     monkeypatch.chdir(tmp_path)
@@ -368,6 +431,7 @@ def test_each_recording_uses_a_fresh_child_process(tmp_path, monkeypatch):
                    qemu='x86_64', complete_rr=False)
     database = Mock()
     database.session.query.return_value.filter_by.return_value.first.return_value = None
+    database.session.query.return_value.filter_by.return_value.all.return_value = []
 
     def create_panda(**kwargs):
         panda = Mock()
@@ -411,6 +475,7 @@ def test_missing_per_input_json_stops_worker(tmp_path, inline_workers):
     output.mkdir()
     database = Mock()
     database.session.query.return_value.filter_by.return_value.first.return_value = None
+    database.session.query.return_value.filter_by.return_value.all.return_value = []
     project = dict(config_dir=str(tmp_path), output_dir=str(output), name='test',
                    tarfile='target.tar', command='tool {input_file}', qemu='x86_64')
     with patch.object(bug_mining, 'LavaDatabase') as db, \
