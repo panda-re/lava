@@ -766,13 +766,21 @@ def seed_input_for_bug(project: dict, bug: Bug) -> str:
         Absolute path to the seed input under <config_dir>/inputs
     """
     file_taint = bug.trigger_relationship.dua_relationship.file_taint
-    seed_name = file_taint.filename
-    seed_path = os.path.abspath(os.path.join(project["config_dir"], "inputs", seed_name))
-    if not os.path.isfile(seed_path):
+    input_root = Path(project["config_dir"]) / "inputs"
+    try:
+        return str(FileTaint.resolve_input_path(
+            file_taint.filename, input_root, expected_sha256=file_taint.sha256
+        ))
+    except FileNotFoundError as exc:
         raise FileNotFoundError(
-            f"Bug {bug.id} was mined from input '{seed_name}', but {seed_path} doesn't exist. "
-            f"Were the target's inputs changed since the taint step?")
-    return seed_path
+            f"Bug {bug.id} was mined from input '{file_taint.filename}', but it could not be "
+            f"resolved under {input_root}. Were the target's inputs changed since the taint step?"
+        ) from exc
+
+
+def relative_seed_name(project: dict, seed_input_file: str) -> str:
+    input_root = (Path(project["config_dir"]) / "inputs").resolve()
+    return Path(seed_input_file).resolve().relative_to(input_root).as_posix()
 
 
 def fuzzed_input_for_bug(build_dir: Path, bug: Bug, seed_input_file: str) -> str:
@@ -883,7 +891,7 @@ def validate_bug(db: LavaDatabase, lp: LavaPaths, project: dict, bug: Bug,
                        success=True, validated=validated))
 
     return {
-        "seed": os.path.basename(unfuzzed_input_file),
+        "seed": relative_seed_name(project, unfuzzed_input_file),
         "input": os.path.relpath(fuzzed_input_file_name, build_dir),
         "exit_code": rv,
         "validated": validated,
@@ -1108,7 +1116,7 @@ def nuke_invalid_lava_bugs(db: LavaDatabase):
 MANIFEST_FORMAT = 2
 
 
-def bug_manifest_entry(bug: Bug, result: Optional[dict]) -> dict:
+def bug_manifest_entry(bug: Bug, result: Optional[dict], project: dict) -> dict:
     """
     One bug's ground truth for manifest.json. Every injected bug gets an entry, not
     just validated ones: "validated": false says the bug is in the source but our
@@ -1118,7 +1126,9 @@ def bug_manifest_entry(bug: Bug, result: Optional[dict]) -> dict:
     trigger = bug.trigger_relationship
     dua = trigger.dua_relationship
     lval = bug.lval_relationship
-    seed = result["seed"] if result else dua.file_taint.filename
+    seed = result["seed"] if result else relative_seed_name(
+        project, seed_input_for_bug(project, bug)
+    )
     return {
         "id": bug.id,
         # DB ids restart after `lava -r`; this survives resets as long as mining
@@ -1195,7 +1205,7 @@ def write_build_manifest(db: LavaDatabase, lp: LavaPaths, build: Build, bug_list
             if arguments.bugtypes else [],
             "expected_exit_code": arguments.exitCode,
         },
-        "bugs": [bug_manifest_entry(bug, bug_results.get(bug.id))
+        "bugs": [bug_manifest_entry(bug, bug_results.get(bug.id), lp.config)
                  for bug in sorted(get_bugs(db, bug_list), key=lambda b: b.id)],
     }
 

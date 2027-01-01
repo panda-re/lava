@@ -199,6 +199,10 @@ Keep matching source code, inputs, configuration, and generated files separately
 database archives do not contain external files. Restoring does not translate
 mined results to a different source target. Configure LAVA's resolved `db` name
 to use the restored database for subsequent injection experiments.
+New `FileTaint` seed names are stored relative to the project's `inputs/`
+directory, so a restored database can resolve them under a different workspace
+root when the same input files are present. Legacy absolute seed paths are
+matched against local inputs by their `inputs/`-relative path and content hash.
 
 ### PostgreSQL in a container (Podman on Linux)
 
@@ -243,7 +247,7 @@ used in your configurations, with appropriate write permissions. Use the launche
 
 ```bash
 lava-shell --runtime podman --env-file .env lava-init
-lava-shell --runtime podman --env-file .env
+lava-shell --runtime podman --env-file .env lava -t <project>
 ```
 
 The second command opens an interactive LAVA shell. Host networking is the

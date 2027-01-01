@@ -200,8 +200,10 @@ def run_taint_pipeline(project_data: dict, raw_command: Optional[str] = None, st
             for source in sorted(input_root.rglob("*")):
                 if not source.is_file():
                     continue
-                identity = FileTaint.identity(source, project_data["command"], project_data["qemu"])
-                existing = db.session.query(FileTaint).filter_by(**identity).first()
+                identity = FileTaint.identity(
+                    source, project_data["command"], project_data["qemu"], input_root
+                )
+                existing = FileTaint.find_existing(db.session, identity, input_root)
                 if existing and existing.complete:
                     continue
                 if existing is None:

@@ -5,16 +5,90 @@ from unittest.mock import Mock, patch
 import pytest
 
 from pyroclastic.inject import inject
-from pyroclastic.utils.database_types import Bug
+from pyroclastic.utils.database_types import AtpKind, Bug, BugKind, FileTaint
+
+
+def test_seed_input_resolves_relative_and_legacy_paths_under_local_root(tmp_path):
+    import hashlib
+
+    input_root = tmp_path / "target_configs" / "toy" / "inputs"
+    seed = input_root / "nested" / "seed"
+    seed.parent.mkdir(parents=True)
+    seed.write_bytes(b"seed contents")
+    digest = hashlib.sha256(seed.read_bytes()).hexdigest()
+    project = {"config_dir": str(input_root.parent)}
+
+    def bug(filename):
+        file_taint = SimpleNamespace(filename=filename, sha256=digest)
+        return SimpleNamespace(
+            id=42,
+            trigger_relationship=SimpleNamespace(
+                dua_relationship=SimpleNamespace(file_taint=file_taint)
+            ),
+        )
+
+    assert inject.seed_input_for_bug(project, bug("nested/seed")) == str(seed)
+    assert inject.seed_input_for_bug(
+        project, bug("/hpc/work/target_configs/toy/inputs/nested/seed")
+    ) == str(seed)
+
+
+def test_unvalidated_manifest_entry_uses_local_relative_seed_path(tmp_path):
+    import hashlib
+
+    input_root = tmp_path / "target_configs" / "toy" / "inputs"
+    seed = input_root / "nested" / "seed"
+    seed.parent.mkdir(parents=True)
+    seed.write_bytes(b"portable seed")
+    digest = hashlib.sha256(seed.read_bytes()).hexdigest()
+    location = SimpleNamespace(filename="source.c", begin=SimpleNamespace(line=3, column=4))
+    file_taint = SimpleNamespace(
+        filename="/hpc/work/target_configs/toy/inputs/nested/seed",
+        sha256=digest,
+        architecture="x86_64",
+    )
+    dua = SimpleNamespace(file_taint=file_taint, fake_dua=False)
+    trigger = SimpleNamespace(
+        dua_relationship=dua,
+        selected=SimpleNamespace(low=0, high=4),
+    )
+    bug = SimpleNamespace(
+        id=7,
+        atp_relationship=SimpleNamespace(loc=location, type=AtpKind.FUNCTION_ARG),
+        trigger_relationship=trigger,
+        lval_relationship=SimpleNamespace(loc=location, ast_name="value"),
+        type=BugKind.BUG_PTR_ADD,
+        magic=1,
+    )
+
+    entry = inject.bug_manifest_entry(
+        bug, None, {"config_dir": str(input_root.parent)}
+    )
+
+    assert entry["seed"] == "nested/seed"
+    assert "/hpc/" not in entry["key"]
+
+
+def test_seed_input_rejects_paths_outside_local_input_root(tmp_path):
+    input_root = tmp_path / "inputs"
+    input_root.mkdir()
+
+    with pytest.raises(ValueError, match="escapes configured input directory"):
+        FileTaint.resolve_input_path("../outside", input_root)
 
 
 @pytest.mark.parametrize('original_exit', [0, 1])
 def test_validate_bug_ids_resolves_objects_and_checks_each_seed_once(tmp_path, original_exit):
-    seeds = [tmp_path / 'one', tmp_path / 'two']
+    import hashlib
+
+    input_root = tmp_path / 'inputs'
+    input_root.mkdir()
+    seeds = [input_root / 'one', input_root / 'two']
     for seed in seeds:
         seed.write_bytes(b'input')
-    inputs = [SimpleNamespace(filename=str(seed), command='tool {input_file}',
-                              architecture='aarch64', complete=True)
+    inputs = [SimpleNamespace(filename=seed.name, command='tool {input_file}',
+                              architecture='aarch64', complete=True,
+                              sha256=hashlib.sha256(seed.read_bytes()).hexdigest())
               for index, seed in enumerate(seeds)]
     bugs = [SimpleNamespace(id=bug_id, extra_duas=[], execution=None, trigger_relationship=SimpleNamespace(
         dua_relationship=SimpleNamespace(inputfile=input_id + 1, file_taint=inputs[input_id])))

@@ -311,7 +311,11 @@ def test_log_import_is_atomic_after_former_commit_boundary(tmp_path, monkeypatch
     monkeypatch.setattr(mining, "liveness_by_file", {"input": mining.LivenessCounts({1: 3})})
     session = snapshot_session()
     FileTaint.__table__.create(session.get_bind())
-    session.add(FileTaint(id=1, **FileTaint.identity(inputs / "input", project['command'], project['qemu']), complete=False))
+    session.add(FileTaint(
+        id=1,
+        **FileTaint.identity(inputs / "input", project['command'], project['qemu'], inputs),
+        complete=False,
+    ))
     session.commit()
 
     @contextmanager
